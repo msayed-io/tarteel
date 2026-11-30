@@ -67,6 +67,27 @@ function Wait-ForRow([string]$State, [int]$TimeoutSeconds, [Nullable[long]]$Afte
   throw "Timed out waiting for a measured '$State' state after=$After in $logPath; recent measured rows: $recentRows"
 }
 
+function Wait-ForCollapsedPlayerRow([int]$TimeoutSeconds, [Nullable[long]]$After = $null) {
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  do {
+    $rows = Get-Rows
+    $matches = @($rows | Where-Object {
+      if ($_.state -notin @('idle', 'compact') -or ($null -ne $After -and [long]$_.timestamp_unix_ms -le $After)) { return $false }
+      if ($null -eq $_.capsule_rect_client) { return $false }
+      $capsuleHeight = [double]$_.capsule_rect_client.bottom - [double]$_.capsule_rect_client.top
+      $compactHeight = 24.0 * [double]$_.scale_factor
+      return $capsuleHeight -le $compactHeight
+    })
+    if ($matches.Count -gt 0) { return $matches[-1] }
+    if ($process -and $process.HasExited) { throw "Tarteel exited early with code $($process.ExitCode) while waiting for a collapsed player state" }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  $recentRows = @($rows | Select-Object -Last 8 | ForEach-Object {
+    "state=$($_.state); view=$($_.viewState); audio=$($_.audioState); timestamp=$($_.timestamp_unix_ms)"
+  }) -join ' | '
+  throw "Timed out waiting for a collapsed player state after=$After in $logPath; recent measured rows: $recentRows"
+}
+
 function Click-RectCenter($Record) {
   $rect = $Record.capsule_rect_screen
   if ($null -eq $rect) { throw "State '$($Record.state)' has no measured capsule rectangle" }
@@ -987,8 +1008,8 @@ try {
   $null = Wait-IslandElement $autoAlert 'استئناف'
   $null = Wait-IslandElement $autoAlert 'إيقاف الأذان' 8 -Absent
   # The following synthetic alert reuses the same accessible «تم» button.
-  # Verify the first alert completed by observing its return to the prior compact state.
-  $null = Wait-ForRow 'compact' 18 ([long]$autoAlert.timestamp_unix_ms)
+  # Verify the first alert completed by observing its return to a collapsed player state.
+  $null = Wait-ForCollapsedPlayerRow 18 ([long]$autoAlert.timestamp_unix_ms)
 
   $manualAlert = Wait-ForRow 'alert' 20 ([long]$autoAlert.timestamp_unix_ms) -Expanded
   Assert-ExpandedBoundsContained $manualAlert
