@@ -386,6 +386,7 @@ fn start_alarm_loop(app: tauri::AppHandle, state: alarm::SharedAlarm, path: Path
       }
     }
     if tick_result.sleep_due {
+      eprintln!("Tarteel sleep deadline fired; emitting sleep-deadline event");
       if let Err(error) = app.emit("sleep-deadline", ()) {
         eprintln!("Tarteel sleep timer event delivery failed: {error}");
       }

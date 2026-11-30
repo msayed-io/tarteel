@@ -188,6 +188,11 @@ impl SpatialAudioEngine {
         } else {
             sink.pause();
         }
+        eprintln!(
+            "Tarteel spatial playback initialized: autoplay={autoplay}, paused={}, empty={}",
+            sink.is_paused(),
+            sink.empty()
+        );
         *self
             .inner
             .playback
@@ -212,6 +217,7 @@ impl SpatialAudioEngine {
             .as_ref()
             .ok_or_else(|| "لا توجد تلاوة مكانية نشطة".to_string())?;
         playback.sink.pause();
+        eprintln!("Tarteel spatial pause command applied");
         Ok(())
     }
 
@@ -228,6 +234,11 @@ impl SpatialAudioEngine {
             return Err("انتهت التلاوة المكانية؛ أعد تشغيل المسار من البداية".into());
         }
         playback.sink.play();
+        eprintln!(
+            "Tarteel spatial resume command applied: paused={}, empty={}",
+            playback.sink.is_paused(),
+            playback.sink.empty()
+        );
         Ok(())
     }
 
