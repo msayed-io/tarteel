@@ -181,7 +181,11 @@ impl SpatialAudioEngine {
         sink.set_speed(normalize_speed(speed));
         self.stop();
         sink.append(source);
-        if !autoplay {
+        // Apply the requested state after appending: do not depend on the
+        // initial pause state of a newly created Rodio sink.
+        if autoplay {
+            sink.play();
+        } else {
             sink.pause();
         }
         *self
