@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory = $true)]
-  [string]$ExePath
+  [string]$ExePath,
+  [switch]$SkipAudioDeviceSmoke
 )
 
 $ErrorActionPreference = 'Stop'
@@ -874,21 +875,28 @@ try {
   $null = Wait-MainLibrary 12
   Assert-WebViewAudio 'no-track'
   Assert-WebViewAudio 'cancel'
-  Select-MainAudioFolder $audioLibrary
-  Invoke-MainTrack 'Al-Fatiha-01.ogg'
-  Assert-WebViewAudio 'playing' 'Al-Fatiha-01.ogg'
-  Click-IslandElement $emptyFull 'إيقاف مؤقت'
-  Assert-WebViewAudio 'paused'
-  Click-IslandElement $emptyFull 'تشغيل'
-  Assert-WebViewAudio 'playing' 'Al-Fatiha-01.ogg'
-  Invoke-MainTrack 'Al-Fatiha-02.ogg'
-  Assert-WebViewAudio 'playing' 'Al-Fatiha-02.ogg'
-  Select-MainAudioFolder $silenceLibrary
-  Invoke-MainTrack 'Digital-Silence-Test.wav'
-  Assert-WebViewAudio 'silence' 'Digital-Silence-Test.wav'
-  Select-MainAudioFolder $emptyAudioLibrary
-  $null = Wait-MainLibrary 12
-  Assert-WebViewAudio 'no-track'
+  if ($SkipAudioDeviceSmoke) {
+    Write-Host 'SKIP: real audio-output playback/meter smoke; hosted Windows audio endpoints are not reliable. Rust decode and playback-control unit tests remain required.'
+    Select-MainAudioFolder $emptyAudioLibrary
+    $null = Wait-MainLibrary 12
+    Assert-WebViewAudio 'no-track'
+  } else {
+    Select-MainAudioFolder $audioLibrary
+    Invoke-MainTrack 'Al-Fatiha-01.ogg'
+    Assert-WebViewAudio 'playing' 'Al-Fatiha-01.ogg'
+    Click-IslandElement $emptyFull 'إيقاف مؤقت'
+    Assert-WebViewAudio 'paused'
+    Click-IslandElement $emptyFull 'تشغيل'
+    Assert-WebViewAudio 'playing' 'Al-Fatiha-01.ogg'
+    Invoke-MainTrack 'Al-Fatiha-02.ogg'
+    Assert-WebViewAudio 'playing' 'Al-Fatiha-02.ogg'
+    Select-MainAudioFolder $silenceLibrary
+    Invoke-MainTrack 'Digital-Silence-Test.wav'
+    Assert-WebViewAudio 'silence' 'Digital-Silence-Test.wav'
+    Select-MainAudioFolder $emptyAudioLibrary
+    $null = Wait-MainLibrary 12
+    Assert-WebViewAudio 'no-track'
+  }
   $null = Wait-IslandElement $emptyFull 'لا توجد تلاوة' 8
   Swipe-IslandOffset $emptyFull 0 -62
   $compactEmpty = Wait-ForRow 'compact' 15 ([long]$emptyFull.timestamp_unix_ms)
@@ -1005,7 +1013,7 @@ try {
     "PASS: physical click expanded prayer state without clipping its bottom edge; lower gutter verified; top-anchor range=$motionSpan CSS px across $($prayer.motion_sample_count) frames.",
     'PASS: synthetic adhan alert expanded within bounds and auto-dismissed on its completion event; the only «تم» button closed a second alert. No audio was played; actual device audio and recitation resume are not covered.',
     'PASS: physical mouse taps and directional swipes preserved click behavior, reached music from idle with no recitation, returned to idle, and retained the same manual anchor; native hit-testing passed through outside its rounded corner and edge.',
-    'PASS: no-track music stayed empty; the existing library loaded a test-only CC0 recitation and a temporary digital-silence WAV in the built Windows app; measured live audio waves, settled silent bars, pause/resume, track switching, and removal back to empty. Test audio stayed in RUNNER_TEMP and was not bundled.',
+    $(if ($SkipAudioDeviceSmoke) { 'SKIP: actual Windows audio-output playback and waveform meter are not exercised on the hosted runner; Rust decoding/playback-control tests and no-track UI verification still ran.' } else { 'PASS: no-track music stayed empty; the existing library loaded a test-only CC0 recitation and a temporary digital-silence WAV in the built Windows app; measured live audio waves, settled silent bars, pause/resume, track switching, and removal back to empty. Test audio stayed in RUNNER_TEMP and was not bundled.' }),
     "WebView performance/error samples: $($audioMeterSummary -join '; ').",
     'PASS: a negative Manual Y offset crossed the former top limit across idle, music, prayer, and full states, then restored after process relaunch.',
     "Display: $($collapsed.monitor_rc_monitor.right - $collapsed.monitor_rc_monitor.left)x$($collapsed.monitor_rc_monitor.bottom - $collapsed.monitor_rc_monitor.top); scale_factor=$($collapsed.scale_factor); native_dpi=$($collapsed.native_dpi)."
