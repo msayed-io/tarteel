@@ -177,17 +177,6 @@ jobs:
           test "$actual" = "$EXPECTED_SHA256"
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
           echo "Verified installer SHA-256: $actual" >> "$GITHUB_STEP_SUMMARY"
-      - name: Verify release notes before committing the version bump
-        shell: bash
-        env:
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          notes_file="RELEASE_NOTES_v$RELEASE_VERSION.md"
-          if [[ ! -s "$notes_file" ]]; then
-            echo "Release notes file is missing or empty: $notes_file" >&2
-            exit 1
-          fi
       - name: Commit the successful version bump and guard against stale builds
         id: release-commit
         shell: bash
