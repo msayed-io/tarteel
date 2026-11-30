@@ -1,9 +1,7 @@
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -28,100 +26,12 @@ mod island_diagnostics;
 mod tray;
 
 #[derive(Serialize, Clone)]
-pub struct Track { pub path: String, pub file_name: String, pub title: String, pub artist: String, pub duration: Option<u64>, pub cover: Option<String> }
+pub struct Track { pub path: String, pub file_name: String, pub title: String, pub artist: String, pub duration: Option<f64>, pub cover: Option<String> }
 
 fn supported(p: &Path) -> bool { matches!(p.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).as_deref(), Some("mp3"|"m4a"|"mp4"|"flac"|"ogg"|"oga"|"opus"|"wav"|"webm")) }
 
 #[derive(Clone)]
-struct AudioServer { root: Arc<RwLock<Option<PathBuf>>>, token: String, port: u16 }
-
-fn mime_for(path: &Path) -> &'static str {
-  match path.extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase().as_str() {
-    "mp3" => "audio/mpeg", "wav" => "audio/wav", "ogg"|"oga"|"opus" => "audio/ogg", "webm" => "audio/webm",
-    "flac" => "audio/flac", "m4a"|"mp4" => "audio/mp4", _ => "application/octet-stream"
-  }
-}
-
-fn new_token() -> String {
-  let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-  format!("{:032x}", nanos ^ (std::process::id() as u128))
-}
-
-fn start_audio_server() -> Result<AudioServer, String> {
-  let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("تعذر تشغيل خادم الصوت المحلي: {e}"))?;
-  let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-  listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-  let root = Arc::new(RwLock::new(None));
-  let token = new_token();
-  let server = AudioServer { root: root.clone(), token: token.clone(), port };
-  thread::Builder::new().name("tarteel-audio-server".into()).spawn(move || loop {
-    match listener.accept() {
-      Ok((stream, _)) => { let root = root.clone(); let token = token.clone(); thread::spawn(move || handle_request(stream, root, token)); }
-      Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(10)),
-      Err(_) => break,
-    }
-  }).map_err(|e| e.to_string())?;
-  Ok(server)
-}
-
-fn response(stream: &mut TcpStream, status: &str, headers: &[(&str, String)]) -> std::io::Result<()> {
-  write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n")?;
-  for (key, value) in headers { write!(stream, "{key}: {value}\r\n")?; }
-  write!(stream, "\r\n")
-}
-
-fn handle_request(mut stream: TcpStream, root: Arc<RwLock<Option<PathBuf>>>, token: String) {
-  let mut request = [0u8; 8192];
-  let Ok(size) = stream.read(&mut request) else { return };
-  let text = String::from_utf8_lossy(&request[..size]);
-  let mut lines = text.lines();
-  let Some(first) = lines.next() else { return };
-  let mut parts = first.split_whitespace();
-  let method = parts.next().unwrap_or("");
-  let target = parts.next().unwrap_or("");
-  let range_header = lines.find_map(|line| {
-    let (key, value) = line.split_once(':')?;
-    (key.eq_ignore_ascii_case("range")).then(|| value.trim().to_string())
-  });
-  if method != "GET" && method != "HEAD" { let _ = response(&mut stream, "405 Method Not Allowed", &[]); return; }
-  let prefix = format!("/audio/{token}/");
-  if !target.starts_with(&prefix) { let _ = response(&mut stream, "404 Not Found", &[]); return; }
-  let encoded = target[prefix.len()..].split('?').next().unwrap_or("");
-  let Ok(bytes) = URL_SAFE_NO_PAD.decode(encoded) else { let _ = response(&mut stream, "400 Bad Request", &[]); return; };
-  let Ok(path_string) = String::from_utf8(bytes) else { let _ = response(&mut stream, "400 Bad Request", &[]); return; };
-  let candidate = PathBuf::from(path_string);
-  let Ok(file_path) = candidate.canonicalize() else { let _ = response(&mut stream, "404 Not Found", &[]); return; };
-  let allowed = root.read().ok().and_then(|guard| guard.clone()).is_some_and(|base| file_path.starts_with(base) && file_path.is_file());
-  if !allowed || !supported(&file_path) { let _ = response(&mut stream, "403 Forbidden", &[]); return; }
-  let Ok(mut file) = File::open(&file_path) else { let _ = response(&mut stream, "404 Not Found", &[]); return; };
-  let Ok(total) = file.metadata().map(|m| m.len()) else { let _ = response(&mut stream, "404 Not Found", &[]); return; };
-  if total == 0 { let _ = response(&mut stream, "416 Range Not Satisfiable", &[("Content-Range", "bytes */0".into())]); return; }
-  let (start, end, status) = match range_header.as_deref().and_then(parse_range) {
-    Some((start, end)) if start < total => (start, end.min(total - 1), "206 Partial Content"),
-    Some(_) => { let _ = response(&mut stream, "416 Range Not Satisfiable", &[("Content-Range", format!("bytes */{total}"))]); return; }
-    None => (0, total - 1, "200 OK"),
-  };
-  let length = end - start + 1;
-  let mut headers = vec![("Content-Type", mime_for(&file_path).into()), ("Content-Length", length.to_string()), ("Accept-Ranges", "bytes".into())];
-  if status.starts_with("206") { headers.push(("Content-Range", format!("bytes {start}-{end}/{total}"))); }
-  if response(&mut stream, status, &headers).is_err() || method == "HEAD" { return; }
-  if file.seek(SeekFrom::Start(start)).is_err() { return; }
-  let mut remaining = length;
-  let mut buffer = [0u8; 64 * 1024];
-  while remaining > 0 {
-    let want = remaining.min(buffer.len() as u64) as usize;
-    let Ok(read) = file.read(&mut buffer[..want]) else { break; };
-    if read == 0 || stream.write_all(&buffer[..read]).is_err() { break; }
-    remaining -= read as u64;
-  }
-}
-
-fn parse_range(value: &str) -> Option<(u64, u64)> {
-  let value = value.strip_prefix("bytes=")?.split(',').next()?.trim();
-  let (start, end) = value.split_once('-')?;
-  if start.is_empty() { return None; }
-  Some((start.parse().ok()?, end.parse().ok().unwrap_or(u64::MAX)))
-}
+struct AudioLibrary { root: Arc<RwLock<Option<PathBuf>>> }
 
 /* ================================================================== *
  * منظومة التنبيهات — الأوامر وحلقة الإطلاق
@@ -593,11 +503,16 @@ pub fn emit_to_ui(app: &tauri::AppHandle, event: &str, payload: serde_json::Valu
 async fn apply_island_native_region(
   island: &tauri::WebviewWindow,
   region: Option<(i32, i32, i32, i32, i32)>,
+  revision: Option<(u64, bool)>,
 ) -> Result<(), String> {
   let hwnd = island.hwnd().map_err(|e| format!("تعذر الحصول على مقبض نافذة الجزيرة: {e}"))?;
   let raw_hwnd = hwnd.0 as isize;
   let (tx, rx) = std::sync::mpsc::sync_channel(1);
   island.run_on_main_thread(move || {
+    if revision.is_some_and(|(value, is_hit_rect)| {
+      let latest = if is_hit_rect { ISLAND_HIT_RECT_REVISION.load(Ordering::SeqCst) } else { ISLAND_PASS_THROUGH_REVISION.load(Ordering::SeqCst) };
+      latest != value
+    }) { let _ = tx.send(Ok(())); return; }
     let hwnd = windows::Win32::Foundation::HWND(raw_hwnd as *mut core::ffi::c_void);
     let result = match region {
       Some((x, y, width, height, radius)) => {
@@ -613,12 +528,16 @@ async fn apply_island_native_region(
     .map_err(|e| format!("انقطع تطبيق منطقة نافذة الجزيرة: {e}"))?
 }
 
+static ISLAND_HIT_RECT_REVISION: AtomicU64 = AtomicU64::new(0);
+
 /// تُستدعى من الجزيرة لتحديد المنطقة التفاعلية الفعلية.
 ///
 /// الواجهة تعرف شكل الجزيرة بعد كل انتقال، فتبلّغ به. في الوضع المطوي
 /// تُطابق منطقة HWND نفسها الحدود المستديرة ونصف القطر، كي تصل النقرات خارجها إلى أي تطبيق.
 #[tauri::command]
-async fn set_island_hit_rect(x: f64, y: f64, width: f64, height: f64, radius: f64, app: tauri::AppHandle) -> Result<(), String> {
+async fn set_island_hit_rect(x: f64, y: f64, width: f64, height: f64, radius: f64, revision: u64, app: tauri::AppHandle) -> Result<(), String> {
+  let latest = ISLAND_HIT_RECT_REVISION.fetch_max(revision, Ordering::SeqCst).max(revision);
+  if revision < latest { return Ok(()); }
   let island = app.get_webview_window("island").ok_or_else(|| "نافذة الجزيرة غير متاحة".to_string())?;
   let scale = island.scale_factor().map_err(|e| format!("تعذر قراءة مقياس الشاشة: {e}"))?;
   #[cfg(windows)]
@@ -647,23 +566,28 @@ async fn set_island_hit_rect(x: f64, y: f64, width: f64, height: f64, radius: f6
   let radius_px = if radius.is_finite() { (radius.max(0.0) * scale).round() as i32 } else { 0 };
   #[cfg(not(windows))]
   let _ = radius;
+  if ISLAND_HIT_RECT_REVISION.load(Ordering::SeqCst) != revision { return Ok(()); }
   hittest::set_interactive_rect(left, top, width, height);
   #[cfg(windows)]
   if hittest::pass_through() {
-    apply_island_native_region(&island, Some((left, top, width, height, radius_px))).await?;
+    apply_island_native_region(&island, Some((left, top, width, height, radius_px)), Some((revision, true))).await?;
   }
   Ok(())
 }
 
 /// يفعّل أو يوقف تمرير النقرات. الموسّعات توقفه لتلتقط كل نقراتها.
+static ISLAND_PASS_THROUGH_REVISION: AtomicU64 = AtomicU64::new(0);
+
 #[tauri::command]
-async fn set_island_pass_through(enabled: bool, app: tauri::AppHandle) -> Result<(), String> {
+async fn set_island_pass_through(enabled: bool, revision: u64, app: tauri::AppHandle) -> Result<(), String> {
+  let latest = ISLAND_PASS_THROUGH_REVISION.fetch_max(revision, Ordering::SeqCst).max(revision);
+  if revision < latest { return Ok(()); }
   hittest::set_pass_through(enabled);
   #[cfg(windows)]
   {
     let island = app.get_webview_window("island").ok_or_else(|| "نافذة الجزيرة غير متاحة".to_string())?;
     /* ارفع القصّ أثناء الحركة؛ set_island_hit_rect يعيد شكل الجزيرة بعد استقرارها. */
-    apply_island_native_region(&island, None).await?;
+    apply_island_native_region(&island, None, Some((revision, false))).await?;
   }
   #[cfg(not(windows))]
   let _ = app;
@@ -842,37 +766,28 @@ fn apply_island_bounds(island: &tauri::WebviewWindow, left: i32, top: i32, width
   apply_island_bounds_native(island, left, top, width, height)
 }
 #[tauri::command]
-fn set_audio_root(server: State<AudioServer>, path: String) -> Result<(), String> {
+fn set_audio_root(server: State<AudioLibrary>, path: String) -> Result<(), String> {
   let root = PathBuf::from(path).canonicalize().map_err(|e| format!("مجلد الصوت غير موجود: {e}"))?;
   if !root.is_dir() { return Err("المسار المختار ليس مجلدًا".into()); }
   *server.root.write().map_err(|_| "تعذر تحديث مجلد الصوت".to_string())? = Some(root);
   Ok(())
 }
 
-#[tauri::command]
-fn audio_url(server: State<AudioServer>, path: String) -> Result<String, String> {
-  let candidate = PathBuf::from(&path).canonicalize().map_err(|e| format!("تعذر فتح الملف: {e}"))?;
-  let allowed = server.root.read().map_err(|_| "تعذر قراءة حالة خادم الصوت".to_string())?.as_ref().is_some_and(|root| candidate.starts_with(root));
-  if !allowed || !candidate.is_file() || !supported(&candidate) { return Err("الملف خارج مجلد الصوت أو صيغته غير مدعومة".into()); }
-  let encoded = URL_SAFE_NO_PAD.encode(path.as_bytes());
-  Ok(format!("http://127.0.0.1:{}/audio/{}/{encoded}", server.port, server.token))
-}
-
-fn checked_spatial_audio_path(server: &AudioServer, path: &str) -> Result<PathBuf, String> {
+fn checked_spatial_audio_path(server: &AudioLibrary, path: &str) -> Result<PathBuf, String> {
   let candidate = PathBuf::from(path).canonicalize().map_err(|error| format!("تعذر فتح ملف التلاوة: {error}"))?;
   let allowed = server.root.read().map_err(|_| "تعذر قراءة مجلد مكتبة الصوت".to_string())?
     .as_ref().is_some_and(|root| candidate.starts_with(root));
   let extension = candidate.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
   let decodable = matches!(extension.as_str(), "mp3" | "flac" | "wav" | "m4a" | "mp4" | "ogg" | "oga" | "opus" | "webm");
   if !allowed || !candidate.is_file() || !supported(&candidate) || !decodable {
-    return Err("الملف خارج مجلد المكتبة أو أن صيغته غير مدعومة للمعالجة المكانية".into());
+    return Err("الملف خارج مجلد المكتبة أو أن صيغته غير مدعومة في محرك Rust".into());
   }
   Ok(candidate)
 }
 
 #[tauri::command]
 fn start_spatial_recitation(
-  server: State<AudioServer>, engine: State<SpatialAudioEngine>, path: String,
+  server: State<AudioLibrary>, engine: State<SpatialAudioEngine>, path: String,
   mode: String, position: f64, volume: u32, speed: f32, autoplay: bool,
 ) -> Result<RecitationStatus, String> {
   if !position.is_finite() || position < 0.0 || position > 86_400.0 {
@@ -903,18 +818,93 @@ fn spatial_audio_set_speed(engine: State<SpatialAudioEngine>, speed: f32) -> Res
 #[tauri::command]
 fn spatial_audio_stop(engine: State<SpatialAudioEngine>) { engine.stop(); }
 
+fn audio_duration_symphonia(path: &Path) -> Option<f64> {
+  // Lofty metadata duration is absent in some containers. Ask the same
+  // Symphonia demuxer used by the native player for stream time-base frames.
+  let file = File::open(path).ok()?;
+  let mut hint = symphonia::core::probe::Hint::new();
+  if let Some(extension) = path.extension().and_then(|value| value.to_str()) { hint.with_extension(&extension.to_ascii_lowercase()); }
+  let source = symphonia::core::io::MediaSourceStream::new(Box::new(file), Default::default());
+  let probed = symphonia::default::get_probe().format(&hint, source, &Default::default(), &Default::default()).ok()?;
+  let track = probed.format.default_track()?;
+  let frames = track.codec_params.n_frames?;
+  let time = track.codec_params.time_base?.calc_time(frames);
+  let duration = time.seconds as f64 + time.frac;
+  (duration.is_finite() && duration > 0.0).then_some(duration)
+}
+
+fn checked_library_file(server: &AudioLibrary, path: &str) -> Result<(PathBuf, PathBuf), String> {
+  let candidate = PathBuf::from(path);
+  let canonical = candidate.canonicalize().map_err(|e| format!("تعذر فتح الملف: {e}"))?;
+  let root = server.root.read().map_err(|_| "تعذر قراءة مجلد مكتبة الصوت".to_string())?.clone()
+    .ok_or_else(|| "اختر مجلد المكتبة أولًا".to_string())?;
+  if !canonical.starts_with(&root) || !canonical.is_file() || !supported(&canonical) {
+    return Err("الملف خارج المكتبة أو صيغته غير مدعومة".into());
+  }
+  if fs::symlink_metadata(&candidate).map(|metadata| metadata.file_type().is_symlink()).unwrap_or(true) {
+    return Err("لا يمكن تعديل رابط رمزي بدل ملف صوت مباشر".into());
+  }
+  Ok((candidate, canonical))
+}
+
 #[tauri::command]
-fn scan_directory(path: String) -> Result<Vec<Track>, String> {
-  let root = PathBuf::from(&path); if !root.is_dir() { return Err("المجلد غير موجود أو غير قابل للقراءة".into()); }
+fn rename_audio_file(server: State<AudioLibrary>, path: String, new_name: String) -> Result<String, String> {
+  let (source, canonical) = checked_library_file(&server, &path)?;
+  let name = new_name.trim();
+  if name.is_empty() || name.len() > 240 || name == "." || name == ".." || name.ends_with('.') || name.chars().any(|character| matches!(character, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')) {
+    return Err("اسم الملف غير صالح".into());
+  }
+  let old_extension = canonical.extension().and_then(|value| value.to_str()).unwrap_or_default();
+  let supplied_extension = Path::new(name).extension().and_then(|value| value.to_str());
+  if supplied_extension.is_some_and(|extension| !extension.eq_ignore_ascii_case(old_extension)) {
+    return Err("لا يمكن تغيير امتداد الصيغة عند إعادة التسمية".into());
+  }
+  let mut final_name = name.to_string();
+  if supplied_extension.is_none() && !old_extension.is_empty() { final_name.push('.'); final_name.push_str(old_extension); }
+  let destination = source.parent().ok_or_else(|| "مجلد الملف غير صالح".to_string())?.join(final_name);
+  if destination.exists() { return Err("يوجد ملف آخر بهذا الاسم بالفعل".into()); }
+  fs::rename(&source, &destination).map_err(|e| format!("تعذر تغيير اسم الملف: {e}"))?;
+  Ok(destination.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn delete_audio_file(server: State<AudioLibrary>, path: String) -> Result<(), String> {
+  let (source, _) = checked_library_file(&server, &path)?;
+  fs::remove_file(source).map_err(|e| format!("تعذر حذف الملف الصوتي: {e}"))
+}
+
+#[tauri::command]
+fn start_audio_playback(
+  server: State<AudioLibrary>, engine: State<SpatialAudioEngine>, path: String,
+  mode: String, position: f64, volume: u32, speed: f32, autoplay: bool,
+) -> Result<RecitationStatus, String> {
+  if !position.is_finite() || position < 0.0 || position > 86_400.0 {
+    return Err("موضع التلاوة المطلوب غير صالح".into());
+  }
+  let file = checked_spatial_audio_path(&server, &path)?;
+  engine.play(&file, DspMode::parse(&mode)?, Duration::from_secs_f64(position), volume, speed, autoplay)
+}
+
+#[tauri::command]
+fn scan_directory(server: State<AudioLibrary>, path: String) -> Result<Vec<Track>, String> {
+  let root = PathBuf::from(&path).canonicalize().map_err(|_| "المجلد غير موجود أو غير قابل للقراءة".to_string())?;
+  let allowed = server.root.read().map_err(|_| "تعذر قراءة مجلد مكتبة الصوت".to_string())?.as_ref().is_some_and(|scope| root == *scope);
+  if !allowed || !root.is_dir() { return Err("المجلد غير مطابق لجذر المكتبة المحدد".into()); }
   let mut out = Vec::new();
   for e in WalkDir::new(root).follow_links(false).into_iter().filter_map(Result::ok) {
     let p = e.path(); if !e.file_type().is_file() || !supported(p) { continue; }
     let file_name = p.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
-    let mut title = file_name.clone(); let mut artist = String::new(); let mut duration = None; let mut cover = None;
-    if let Ok(tagged) = Probe::open(p).and_then(|x| x.read()) { if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
-      if let Some(v) = tag.title() { if !v.is_empty() { title = v.to_string(); } } if let Some(v) = tag.artist() { artist = v.to_string(); }
-      if let Some(pic) = tag.pictures().first() { cover = Some(format!("data:{};base64,{}", pic.mime_type().map(|m| m.to_string()).unwrap_or_else(|| "image/jpeg".into()), base64::engine::general_purpose::STANDARD.encode(pic.data()))); }
-    } duration = Some(tagged.properties().duration().as_secs()); }
+    let mut title = file_name.clone(); let mut artist = String::new(); let mut cover = None; let mut duration = None;
+    if let Ok(tagged) = Probe::open(p).and_then(|x| x.read()) {
+      let seconds = tagged.properties().duration().as_secs_f64();
+      if seconds.is_finite() && seconds > 0.0 { duration = Some(seconds); }
+      if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
+        if let Some(v) = tag.title() { if !v.is_empty() { title = v.to_string(); } }
+        if let Some(v) = tag.artist() { artist = v.to_string(); }
+        if let Some(pic) = tag.pictures().first() { cover = Some(format!("data:{};base64,{}", pic.mime_type().map(|m| m.to_string()).unwrap_or_else(|| "image/jpeg".into()), STANDARD.encode(pic.data()))); }
+      }
+    }
+    if duration.is_none() { duration = audio_duration_symphonia(p); }
     out.push(Track { path: p.to_string_lossy().into_owned(), file_name, title, artist, duration, cover });
   }
   out.sort_by_key(|x| x.file_name.to_lowercase()); Ok(out)
@@ -940,7 +930,6 @@ fn apply_island_bounds_native(island: &tauri::WebviewWindow, left: i32, top: i32
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  let server = start_audio_server().expect("error while starting local audio server");
   let args: Vec<String> = std::env::args().collect();
   let pending = PendingAlarms::default();
   if let Some(task_name) = scheduled_task_argument(&args) {
@@ -963,7 +952,7 @@ pub fn run() {
         let _ = island.show();
       }
     }))
-    .manage(server)
+    .manage(AudioLibrary { root: Arc::new(RwLock::new(None)) })
     .manage(audio::AudioEngine::new())
     .manage(SpatialAudioEngine::new())
     .plugin(tauri_plugin_dialog::init())
@@ -1206,8 +1195,9 @@ pub fn run() {
       }
     })
     .invoke_handler(tauri::generate_handler![
-      scan_directory, set_audio_root, audio_url,
-      start_spatial_recitation, spatial_audio_state, spatial_audio_pause, spatial_audio_resume,
+      scan_directory, set_audio_root,
+      start_spatial_recitation, start_audio_playback, rename_audio_file, delete_audio_file,
+      spatial_audio_state, spatial_audio_pause, spatial_audio_resume,
       spatial_audio_seek, spatial_audio_set_volume, spatial_audio_set_speed, spatial_audio_stop,
       resize_island, get_island_placement, set_island_placement,
       get_island_appearance, set_island_appearance,
@@ -1232,7 +1222,19 @@ mod island_tests {
     for extension in ["mp3", "m4a", "mp4", "flac", "ogg", "oga", "opus", "wav", "webm"] {
       assert!(supported(Path::new(&format!("recitation.{extension}"))), "{extension}");
     }
-    assert_eq!(mime_for(Path::new("recitation.opus")), "audio/ogg");
+  }
+
+  #[test]
+  fn every_supported_audio_fixture_has_a_finite_native_duration() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test/fixtures/audio-formats");
+    let mut checked = 0;
+    for entry in WalkDir::new(&fixtures).into_iter().filter_map(Result::ok) {
+      if !entry.file_type().is_file() || !supported(entry.path()) { continue; }
+      let duration = audio_duration_symphonia(entry.path()).unwrap_or_else(|| panic!("missing duration for {}", entry.path().display()));
+      assert!(duration.is_finite() && duration > 0.0 && duration < 60.0, "invalid duration {} for {}", duration, entry.path().display());
+      checked += 1;
+    }
+    assert!(checked >= 10, "expected broad multi-container fixtures, found {checked}");
   }
 
   #[test]

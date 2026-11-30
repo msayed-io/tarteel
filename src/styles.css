@@ -24,3 +24,6 @@
 .times-badge[data-status=next]{opacity:1;background:rgba(255,255,255,.16);color:#fff}
 .times-badge[data-status=done]{opacity:1;background:rgba(255,255,255,.05);color:rgba(255,255,255,.5)}
 .times-foot{margin:12px 0 0;font:500 12px/1.6 var(--font,system-ui);opacity:.6;font-variant-numeric:tabular-nums}
+
+/* قائمة إجراءات الملفات المحلية */
+.row-menu-wrap{position:relative;flex:none;margin-inline-end:8px}.row-menu-trigger{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;color:var(--text-2);font-size:20px;line-height:1;letter-spacing:1px;transition:background .2s,color .2s}.row-menu-trigger:hover,.row-menu-trigger[aria-expanded=true]{background:rgba(255,255,255,.1);color:var(--text)}.row-menu{position:absolute;z-index:30;inset-block-start:calc(100% + 6px);inset-inline-end:0;width:180px;padding:6px;border-radius:15px;background:rgba(36,38,43,.94);box-shadow:0 12px 34px rgba(0,0,0,.48),inset 0 0 0 1px rgba(255,255,255,.08);backdrop-filter:blur(26px) saturate(170%);-webkit-backdrop-filter:blur(26px) saturate(170%)}.row-menu button{display:block;width:100%;padding:9px 12px;border-radius:10px;text-align:right;font-size:13px;transition:background .15s}.row-menu button:hover{background:rgba(255,255,255,.09)}.row-menu .destructive{color:#ff7777}

@@ -211,7 +211,11 @@ describe('Tarteel production surface', () => {
     const rust = await read('src-tauri/src/lib.rs');
     for (const event of ['player-state', 'prayer-data', 'prayer-adhan', 'prayer-resumed', 'sleep-deadline']) expect(island).toContain(`listen('${event}'`);
     for (const action of ['toggle', 'previous', 'next', 'seek', 'seek-by', 'set-speed', 'set-sleep', 'set-prayer-preference', 'resume-after-adhan', 'dismiss-adhan']) expect(main).toContain(`payload.action === '${action}'`);
-    expect(main).toContain('audio.current.playbackRate = Number(next.speed)');
+    expect(main).toContain("invoke('start_audio_playback'");
+    expect(main).not.toContain('new Audio()');
+    expect(main).not.toContain('audio.current.play');
+    expect(rust).toContain('fn start_audio_playback');
+    expect(rust).toContain('spatial_audio_set_speed');
     expect(main).toContain("sleepMode: 'end'");
     /* المنظومة القديمة أُعيد بناؤها: الجدولة الآن تمرّ بـ set_alarm_schedule
        ومهام ويندوز، لا بأمر set_prayer_schedule القديم. */
@@ -221,7 +225,7 @@ describe('Tarteel production surface', () => {
     expect(rust).toContain('mod task_scheduler;');
     /* حماية من تكرار الدوال: خطأ سابق في هذه الجلسة حذف أوامر المشغّل الأساسية
        وكرّر أخرى. لكل دالة يجب أن يظهر تعريف واحد فقط. */
-    for (const fn of ['scan_directory', 'set_audio_root', 'audio_url', 'resize_island',
+    for (const fn of ['scan_directory', 'set_audio_root', 'start_audio_playback', 'rename_audio_file', 'delete_audio_file', 'resize_island',
       'island_bounds_from_monitor', 'apply_island_bounds', 'set_alarm_schedule',
       'set_sleep_deadline', 'sync_windows_tasks', 'deliver_alarm', 'now_ms']) {
       const declarations = rust.split(`fn ${fn}(`).length - 1;

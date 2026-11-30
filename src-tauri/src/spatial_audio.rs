@@ -31,6 +31,7 @@ const MAX_DELAY_MS: usize = 1_600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DspMode {
+    Natural,
     Spatial,
     Mosque,
 }
@@ -38,6 +39,7 @@ pub enum DspMode {
 impl DspMode {
     pub fn parse(value: &str) -> Result<Self, String> {
         match value {
+            "natural" => Ok(Self::Natural),
             "spatial" => Ok(Self::Spatial),
             "mosque" => Ok(Self::Mosque),
             _ => Err("وضع الصوت غير مدعوم في محرك Rust".into()),
@@ -46,6 +48,7 @@ impl DspMode {
 
     fn tail_duration(self) -> Duration {
         match self {
+            Self::Natural => Duration::ZERO,
             Self::Spatial => Duration::from_millis(HRIR_TAIL_MS),
             Self::Mosque => Duration::from_millis(MOSQUE_TAIL_MS),
         }
@@ -750,11 +753,11 @@ struct DspProcessor {
 impl DspProcessor {
     fn new(mode: DspMode, sample_rate: u32, levels: Arc<LevelSnapshot>) -> Result<Self, String> {
         let rate = sample_rate as usize;
-        let delay_len = rate
-            .saturating_mul(MAX_DELAY_MS)
-            .saturating_div(1_000)
-            .saturating_add(2)
-            .max(2);
+        let delay_len = if mode == DspMode::Mosque {
+            rate.saturating_mul(MAX_DELAY_MS).saturating_div(1_000).saturating_add(2).max(2)
+        } else {
+            2
+        };
         let hrtf = if mode == DspMode::Spatial {
             Some(HrtfRenderer::new(sample_rate)?)
         } else {
@@ -782,6 +785,7 @@ impl DspProcessor {
 
     fn process(&mut self, left: f32, right: f32, mono_input: bool) -> (f32, f32) {
         let (mut out_left, mut out_right) = match self.mode {
+            DspMode::Natural => (left, right),
             DspMode::Spatial => self
                 .hrtf
                 .as_mut()
@@ -804,8 +808,10 @@ impl DspProcessor {
                 (left * 0.79 + wet_left, right * 0.79 + wet_right)
             }
         };
-        out_left = soft_limit(out_left);
-        out_right = soft_limit(out_right);
+        if self.mode != DspMode::Natural {
+            out_left = soft_limit(out_left);
+            out_right = soft_limit(out_right);
+        }
         let peak = out_left.abs().max(out_right.abs());
         self.level_squares += ((out_left * out_left + out_right * out_right) * 0.5) as f64;
         self.level_peak = self.level_peak.max(peak);
@@ -914,6 +920,7 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
             }
             self.eof = true;
             self.tail_remaining = match self.mode {
+                DspMode::Natural => 0,
                 DspMode::Spatial => self.processor.sample_rate * HRIR_TAIL_MS as usize / 1_000,
                 DspMode::Mosque => self.processor.sample_rate * MOSQUE_TAIL_MS as usize / 1_000,
             };
@@ -929,7 +936,7 @@ impl<S: Source<Item = f32>> SpatialSource<S> {
         let (processed_left, processed_right) =
             self.processor.process(left, right, self.channels == 1);
         let mut frame = [processed_left, processed_right];
-        if self.fade_remaining > 0 {
+        if self.mode != DspMode::Natural && self.fade_remaining > 0 {
             let progress = 1.0 - self.fade_remaining as f32 / self.fade_total as f32;
             frame[0] = self.fade_from[0] * (1.0 - progress) + frame[0] * progress;
             frame[1] = self.fade_from[1] * (1.0 - progress) + frame[1] * progress;
@@ -996,7 +1003,7 @@ mod tests {
     fn modes_are_explicit_and_unknown_values_are_rejected() {
         assert_eq!(DspMode::parse("spatial").unwrap(), DspMode::Spatial);
         assert_eq!(DspMode::parse("mosque").unwrap(), DspMode::Mosque);
-        assert!(DspMode::parse("natural").is_err());
+        assert_eq!(DspMode::parse("natural").unwrap(), DspMode::Natural);
         assert!(DspMode::parse("experimental").is_err());
     }
 
@@ -1174,6 +1181,28 @@ mod tests {
             assert!(result.abs() <= LIMIT);
         }
         assert_eq!(soft_limit(0.4), 0.4);
+    }
+
+    #[test]
+    fn natural_mode_is_exact_passthrough_without_limiter_or_tail() {
+        let input_samples = vec![0.95_f32, -0.97, 0.4, -0.3];
+        let input = SamplesBuffer::new(2, 1_000, input_samples.clone());
+        let levels = Arc::new(LevelSnapshot::default());
+        let mut source = SpatialSource::new(input, DspMode::Natural, levels).unwrap();
+
+        assert_eq!(source.total_duration(), Some(Duration::from_millis(2)));
+        assert_eq!(DspMode::Natural.tail_duration(), Duration::ZERO);
+        assert_eq!(source.by_ref().collect::<Vec<_>>(), input_samples);
+
+        let levels = Arc::new(LevelSnapshot::default());
+        let mut processor = DspProcessor::new(DspMode::Natural, 1_000, levels.clone()).unwrap();
+        assert_eq!(processor.process(0.95, -0.97, false), (0.95, -0.97));
+        for _ in 0..255 {
+            processor.process(0.0, 0.0, false);
+        }
+        let (rms, peak) = levels.read();
+        assert!(rms > 0.0, "natural mode still publishes levels");
+        assert!(peak > 0.9, "natural levels retain the unclipped peak");
     }
 
     #[test]

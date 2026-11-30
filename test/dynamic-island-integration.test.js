@@ -41,31 +41,33 @@ describe('selective Dynamic Island update', () => {
     expect(main).toContain('await appWindow.setFocus()');
   });
 
-  it('uses only measured playback data for bars and leaves the original audio route untouched', async () => {
+  it('uses Rust playback state for audio bars and does not create a WebAudio/HTMLAudio route', async () => {
     const island = await read('island.html');
     const main = await read('src/main.jsx');
-    const meter = main.slice(main.indexOf('const publishLevels ='), main.indexOf('a.muted = false;'));
-    expect(main).toContain("emit('audio-levels', { audioState, levels, rms, peak })");
-    expect(main).toContain('a.captureStream()');
-    expect(main).toContain("audio.current.crossOrigin = 'anonymous'");
-    expect(main).toContain('createMediaStreamSource(stream)');
-    expect(main).toContain('getFloatTimeDomainData(meter.samples)');
-    expect(meter).toContain('const onPlaying = () => startMeter()');
-    expect(meter).toContain("a.addEventListener('playing', onPlaying)");
-    expect(main).toContain("a.removeEventListener('playing', onPlaying)");
-    expect(meter).toContain('if (meter.analyser && meter.sourceUrl === a.currentSrc) return meter');
-    expect(meter).toContain('const onEmptied = () => resetMeterSource()');
-    expect(meter).toContain("a.addEventListener('emptied', onEmptied)");
-    expect(main).toContain("a.removeEventListener('emptied', onEmptied)");
-    expect(meter).toContain('sourceUrl: a.currentSrc');
+    expect(main).toContain("emit('audio-levels', {");
+    expect(main).toContain('Number(status.rms)');
+    expect(main).toContain('Number(status.peak)');
+    expect(main).toContain("invoke('start_audio_playback'");
+    expect(main).not.toContain('new Audio()');
+    expect(main).not.toContain('captureStream');
+    expect(main).not.toContain('createMediaStreamSource');
     expect(island).toContain("listen('audio-levels'");
-    expect(meter).not.toContain('setInterval(');
     expect(island).toContain('transform:scaleY(var(--level,.07))');
     expect(island).toContain("window.matchMedia('(prefers-reduced-motion: reduce)')");
     expect(island).toContain('reducedMotion.matches?200:32');
     expect(island).not.toContain('@keyframes eq');
-    expect(main).not.toContain('createMediaElementSource');
-    expect(meter).toContain('cancelAnimationFrame(meter.raf)');
+  });
+
+  it('orders hit-region and pass-through writes and throttles live geometry updates', async () => {
+    const island = await read('island.html');
+    const rust = await read('src-tauri/src/lib.rs');
+    expect(island).toContain('activeHitRevision=++hitRevision');
+    expect(island).toContain('32-(performance.now()-lastHitSentAt)');
+    expect(island).toContain('revision:activeHitRevision');
+    expect(island).toContain('revision:++passThroughRevision');
+    expect(rust).toContain('ISLAND_HIT_RECT_REVISION.fetch_max(revision');
+    expect(rust).toContain('ISLAND_PASS_THROUGH_REVISION.fetch_max(revision');
+    expect(rust).toContain('ISLAND_PASS_THROUGH_REVISION.load(Ordering::SeqCst)');
   });
 
   it('isolates the Windows WebView2 audio smoke test on a free diagnostic port', async () => {

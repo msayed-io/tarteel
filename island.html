@@ -183,7 +183,7 @@ let raf=0,last=0,state='idle',back='compact',player={audioState:'no-track',playi
    كل ما حولها داخل النافذة يصبح شفافًا للنقر، فلا تبتلع النافذة نقرات
    المستخدم على التطبيقات التي تحتها. القيمة تُرسل بالوحدات المنطقية
    والخادم يحوّلها إلى بكسل فيزيائي بمقياس الشاشة. */
-let hitTimer=0,lastHit='',activeHitRect={x:0,y:0,width:0,height:0,radius:0};
+let hitTimer=0,lastHit='',lastHitSentAt=0,hitRevision=0,activeHitRevision=0,passThroughRevision=0,activeHitRect={x:0,y:0,width:0,height:0,radius:0};
 function reportHitRect(l,t,w,h,radius){
   if(l===undefined){
     const f=screenFit>0?screenFit:1;
@@ -198,8 +198,15 @@ function reportHitRect(l,t,w,h,radius){
   const key=`${l}:${t}:${w}:${h}:${radius}`;
   if(key===lastHit)return;
   lastHit=key;
-  clearTimeout(hitTimer);
-  hitTimer=setTimeout(()=>{invoke('set_island_hit_rect',{x:l,y:t,width:w,height:h,radius}).catch(cause=>console.error('Tarteel native island hit-region update failed',cause))},40);
+  activeHitRevision=++hitRevision;
+  if(!hitTimer){
+    const delay=Math.max(0,32-(performance.now()-lastHitSentAt));
+    hitTimer=setTimeout(()=>{
+      hitTimer=0;lastHitSentAt=performance.now();
+      const rect=activeHitRect,revision=activeHitRevision;
+      invoke('set_island_hit_rect',{x:rect.x,y:rect.y,width:rect.width,height:rect.height,radius:rect.radius,revision}).catch(cause=>console.error('Tarteel native island hit-region update failed',cause));
+    },delay);
+  }
 }
 function apply(){
   const w=S.w.x,h=Math.max(S.h.x,20);
@@ -239,7 +246,7 @@ function syncPassThrough(next){
   /* full/prayer/tools/alert لها محتوى تفاعلي كامل: لا نمرّر شيئًا.
      idle/compact كبسولة صغيرة: نمرّر كل ما حولها. */
   const expanded=['full','prayer','tools','alert'].includes(next);
-  invoke('set_island_pass_through',{enabled:!expanded}).catch(cause=>console.error('Tarteel native window hit-region mode failed',cause));
+  invoke('set_island_pass_through',{enabled:!expanded,revision:++passThroughRevision}).catch(cause=>console.error('Tarteel native window hit-region mode failed',cause));
 }
 function setLayerAccessibility(next){$$('.layer').forEach(layer=>{const active=layer.dataset.s===next;layer.setAttribute('aria-hidden',String(!active));if(layer.dataset.s==='full')layer.inert=!active})}
 function reportWindowError(cause){console.error('Tarteel island transparent window resize failed',cause);emit('island-error',{message:`تعذر تغيير حجم نافذة الجزيرة: ${String(cause)}`}).catch(()=>{})}
@@ -248,7 +255,7 @@ async function recordStableGeometry(){
   if(motionTrace){lastMotionTrace=motionTrace;motionTrace=null}
   const trace=lastMotionTrace;
   try{
-    await invoke('set_island_hit_rect',{x:activeHitRect.x,y:activeHitRect.y,width:activeHitRect.width,height:activeHitRect.height,radius:activeHitRect.radius});
+    await invoke('set_island_hit_rect',{x:activeHitRect.x,y:activeHitRect.y,width:activeHitRect.width,height:activeHitRect.height,radius:activeHitRect.radius,revision:activeHitRevision});
     const result=await invoke('record_island_geometry',{state,x:rect.left,y:rect.top,width:rect.width,height:rect.height,hitX:activeHitRect.x,hitY:activeHitRect.y,hitWidth:activeHitRect.width,hitHeight:activeHitRect.height,compactAnchorOffset:compactStageHeight/2,motionTopMin:trace?.minTop??null,motionTopMax:trace?.maxTop??null,motionSamples:trace?.samples??0});
     if(result?.aligned_within_half_pixel===false)console.error('Tarteel island did not reach the measured 0.5px alignment target',result);
   }catch(cause){console.error('Tarteel stable geometry/hit-region update failed',cause)}
