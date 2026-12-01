@@ -1,36 +1,27 @@
-
 /* ==========================================================================
-   ترتيل — صفحة الإعدادات (تصميم بصري فقط، بلا أي منطق للخدمات)
-   الهوية: ألوان الواجهة الرئيسية الفعلية (مقروءة من لقطة المكتبة) — رمادي داكن
-   محايد بلا أي لون مميز. الكبسولات عائمة زجاجية بحافة لامعة (Specular Rim).
+   ترتيل — صفحة الإعدادات (موحدة بصريًا مع الصفحة الرئيسية + حافة <canvas> + تدرج ضبابي علوي)
    ========================================================================== */
 
 .settings-page{
   --app-font:"SF Arabic","Segoe UI Variable Text","Segoe UI","Noto Sans Arabic",system-ui,sans-serif;
-  /* الأسطح — قيم مسحوبة من لقطة الواجهة الرئيسية */
-  --bg:#0a0b0d;            /* خلفية الصفحة */
-  --card:#151617;          /* البطاقات (نفس بطاقة قائمة المكتبة) */
-  --card-line:#252628;     /* حد البطاقة */
-  --raised:#1d1f22;        /* أيقونات، شرائح، خيارات */
+  --bg:#0a0b0d;
+  --card:#151617;
+  --card-line:#252628;
+  --raised:#1d1f22;
   --raised-2:#242629;
-  --sep:#222325;           /* فواصل الصفوف */
-  --pill:#36383b;          /* الكبسولة النشطة داخل التبويبات */
+  --sep:#222325;
+  --pill:rgba(255,255,255,.14);
 
-  /* النصوص */
   --text:#f5f5f7;
   --text-2:#b8b9bc;
   --text-3:#8f9094;
 
-  /* الزجاج */
-  --glass-fill:rgba(52,56,60,.30);   /* يعطي ≈ #15181b فوق الخلفية = كبسولات الواجهة */
-  --glass-hover:rgba(74,78,84,.38);
-  --glass-blur:blur(22px) saturate(1.8);
-  --glass-shadow:0 8px 20px rgba(0,0,0,.4);
+  --glass-fill:rgba(30,32,37,.58);
+  --glass-hover:rgba(58,61,69,.55);
+  --glass-blur:blur(36px) saturate(180%);
+  --glass-shadow:0 0 0 1px rgba(0,0,0,.42),0 10px 32px rgba(0,0,0,.38);
 
-  /* الحافة اللامعة */
-  --rim-rgb:255 255 255;   /* أبيض دائمًا */
-  --rim:1;                 /* شدة الحافة 0..1 (من الإعدادات) */
-  --rim-w:1px;             /* السماكة */
+  --rim:1;
 
   --font:var(--app-font,"Segoe UI Variable Text","Segoe UI",Tahoma,system-ui,sans-serif);
 }
@@ -46,116 +37,82 @@ body.settings-page-active{
 .settings-page button{cursor:pointer;background:none;border:0}
 .settings-page :focus-visible{outline:2px solid rgba(245,245,247,.55);outline-offset:3px}
 
-/* ==========================================================================
-   الحافة اللامعة (Specular Rim) — حلقة 1px مقصوصة بالقناع، ضوء من أعلى اليسار
-   .rim  = حافة فقط   |   .glass = حافة + سطح زجاجي
-   --R  = نصف قطر العنصر (للكبسولة = الارتفاع ÷ 2)
-   --o  = إزاحة بداية التدرج حتى تقع القمة 0.60 على نقطة 45° الفعلية من القوس
-   --k  = معامل الشدة (1، و0.85 للعنصر الذي فوق عنصر زجاجي)
-   ========================================================================== */
-.settings-page .rim,.settings-page .glass{--R:22px;--o:calc(var(--R) * .4142);--k:1;position:relative;border-radius:var(--R)}
+/* الأسطح الزجاجية — الحافة اللامعة يرسمها observeRims() عبر <canvas class="qf-specular-rim"> */
+.settings-page .rim,.settings-page .glass{--R:22px;position:relative;border-radius:var(--R)}
 .settings-page .glass{
   background:var(--glass-fill);
   -webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);
   box-shadow:var(--glass-shadow);
 }
-.settings-page .on-glass{--k:.85}
-.settings-page .rim::after,.settings-page .glass::after{
-  content:"";position:absolute;inset:0;box-sizing:border-box;border-radius:inherit;
-  padding:var(--rim-w,1px);pointer-events:none;opacity:var(--rim,1);
-  background:linear-gradient(135deg,
-    rgb(var(--rim-rgb) / calc(.60  * var(--k))) 0,
-    rgb(var(--rim-rgb) / calc(.60  * var(--k))) var(--o),
-    rgb(var(--rim-rgb) / calc(.29  * var(--k))) calc(var(--o) + min(12px,8%)),
-    rgb(var(--rim-rgb) / calc(.13  * var(--k))) calc(var(--o) + min(24px,16%)),
-    rgb(var(--rim-rgb) / calc(.07  * var(--k))) calc(var(--o) + min(36px,24%)),
-    rgb(var(--rim-rgb) / calc(.06  * var(--k))) calc(var(--o) + min(48px,32%)),
-    rgb(var(--rim-rgb) / calc(.06  * var(--k))) calc(100% - var(--o) - min(36px,30%)),
-    rgb(var(--rim-rgb) / calc(.067 * var(--k))) calc(100% - var(--o) - min(27px,22.5%)),
-    rgb(var(--rim-rgb) / calc(.095 * var(--k))) calc(100% - var(--o) - min(18px,15%)),
-    rgb(var(--rim-rgb) / calc(.178 * var(--k))) calc(100% - var(--o) - min(9px,7.5%)),
-    rgb(var(--rim-rgb) / calc(.34  * var(--k))) calc(100% - var(--o)),
-    rgb(var(--rim-rgb) / calc(.34  * var(--k))) 100%);
-  /* الترتيب إلزامي: القناع ثم الدمج بعده، بالصيغتين */
-  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
-  -webkit-mask-composite:xor;
-  mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
-  mask-composite:exclude;
-}
-@supports not ((-webkit-mask-composite:xor) or (mask-composite:exclude)){
-  .settings-page .rim::after,.settings-page .glass::after{display:none}
-  .settings-page .glass{box-shadow:inset 0 0 0 .5px rgba(255,255,255,.14),var(--glass-shadow)}
-}
-/* تقليل الشفافية: تعبئة معتمة بلا تمويه، والحافة بنصف الشدة */
+
 @media (prefers-reduced-transparency:reduce){
-  .settings-page{--rim:.5;--glass-fill:#1d1f22;--glass-hover:#26282b}
+  .settings-page{--qf-rim-accessibility:.5;--glass-fill:rgba(30,32,37,1);--glass-hover:#26282b}
   .settings-page .glass{-webkit-backdrop-filter:none;backdrop-filter:none}
 }
-.settings-page[data-reduce-transparency]{--rim:.5;--glass-fill:#1d1f22;--glass-hover:#26282b}
+.settings-page[data-reduce-transparency]{--qf-rim-accessibility:.5;--glass-fill:rgba(30,32,37,1);--glass-hover:#26282b}
 .settings-page[data-reduce-transparency] .glass{-webkit-backdrop-filter:none;backdrop-filter:none}
 
 /* ==========================================================================
-   الهيكل
+   الهيكل الموحد مع الصفحة الرئيسية
    ========================================================================== */
-.settings-page .wrap{max-width:1134px;margin-inline:auto;padding-inline:42px}
+.settings-page .wrap{max-width:1040px;margin-inline:auto;padding:112px 32px 64px}
 
-/* الشريط العلوي: كبسولات عائمة */
+/* الشريط العلوي: نفس أبعاد ومواضع شريط .bar في الرئيسية بلا لوح خلفي صلب */
 .settings-page .topbar{
-  position:sticky;top:0;z-index:30;
-  display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:16px;
-  padding-block:18px 12px;
+  position:fixed;inset:16px 24px auto;z-index:20;pointer-events:none;
+  display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:16px;
 }
-.settings-page .topbar::before{ /* ستار تدريجي خلف الكبسولات ليبقى المحتوى المار تحتها مقروءًا */
-  content:"";position:absolute;inset:0 -42px -22px;z-index:-1;pointer-events:none;
-  background:linear-gradient(to bottom,var(--bg) 0,var(--bg) 58%,rgba(10,11,13,0));
+.settings-page .topbar>*{pointer-events:auto}
+.settings-page .brand{
+  --R:22px;justify-self:start;display:flex;align-items:center;gap:10px;
+  height:44px;padding:0 6px;padding-inline-end:18px;border-radius:999px;
 }
-.settings-page .brand{--R:27px;justify-self:start;display:flex;align-items:center;gap:12px;height:54px;padding:0 8px 0 20px}
 .settings-page .brand-mark{
-  width:38px;height:38px;border-radius:50%;background:var(--text);color:#0a0b0d;
-  display:grid;place-items:center;font-size:20px;font-weight:800;line-height:1;
+  width:32px;height:32px;border-radius:50%;background:var(--text);color:var(--bg);
+  display:grid;place-items:center;font-size:17px;font-weight:700;line-height:1;
 }
-.settings-page .brand-name{font-size:18px;font-weight:700;letter-spacing:.2px}
+.settings-page .brand-name{font-size:16px;font-weight:700}
 
 .settings-page .circle{
-  --R:26px;justify-self:end;width:52px;height:52px;display:grid;place-items:center;
-  color:var(--text);transition:background .15s,transform .12s;
+  --R:22px;justify-self:end;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;
+  color:var(--text);transition:transform .35s var(--ease),background .2s;
 }
 .settings-page .circle:hover{background:var(--glass-hover)}
-.settings-page .circle:active{transform:scale(.97)}
+.settings-page .circle:active{transform:scale(.94)}
 
-/* التبويب المقسّم (نفس نظام «المكتبة | المفضلة») */
+/* التبويب المقسّم — ارتفاع 44px مطابق لشريط .tabs في الرئيسية */
 .settings-page .seg{
-  --R:27px;--n:3;--i:0;
+  --R:22px;--n:3;--i:0;
   position:relative;display:grid;grid-template-columns:repeat(var(--n),1fr);
-  height:54px;padding:5px;
+  height:44px;padding:4px;border-radius:999px;
 }
 .settings-page .seg-thumb{
-  --R:22px;position:absolute;inset-block:5px;inset-inline-start:5px;
-  width:calc((100% - 10px) / var(--n));background:var(--pill);
+  --R:18px;position:absolute;inset-block:4px;inset-inline-start:4px;
+  width:calc((100% - 8px) / var(--n));border-radius:999px;background:var(--pill);
   transform:translateX(calc(var(--i) * -100%));
   transition:transform .38s cubic-bezier(.3,.9,.3,1);
 }
 .settings-page .seg-item{
-  position:relative;z-index:1;height:44px;border-radius:22px;padding-inline:18px;
-  font-size:14.5px;font-weight:700;white-space:nowrap;color:var(--text-3);
+  position:relative;z-index:1;height:36px;border-radius:999px;padding-inline:20px;
+  font-size:14px;font-weight:500;white-space:nowrap;color:var(--text-2);
   transition:color .2s;
 }
-.settings-page .seg-item:hover{color:var(--text-2)}
+.settings-page .seg-item:hover{color:var(--text)}
 .settings-page .seg-item[aria-selected="true"]{color:var(--text)}
 .settings-page .seg.nav{min-width:0}
 .settings-page .seg.nav .seg-item{min-width:132px}
-.settings-page .seg.card-seg{--R:26px;height:52px;margin-bottom:0}
-.settings-page .seg.card-seg .seg-thumb{--R:21px;inset-block:5px}
-.settings-page .seg.card-seg .seg-item{height:42px;border-radius:21px;font-size:14.5px}
+.settings-page .seg.card-seg{--R:22px;height:44px;margin-bottom:0}
+.settings-page .seg.card-seg .seg-thumb{--R:18px;inset-block:4px}
+.settings-page .seg.card-seg .seg-item{height:36px;border-radius:999px;font-size:14px}
 
-/* رأس الصفحة */
-.settings-page .page-head{padding:18px 0 0;text-align:start}
-.settings-page .page-head h1{font-size:48px;line-height:1.2;font-weight:800;letter-spacing:-.2px}
-.settings-page .page-head .sub{display:flex;align-items:center;gap:7px;margin-top:6px;font-size:15px;color:var(--text-3)}
+/* رأس الصفحة — مطابق لعنوان الرئيسية (40px / 700 / محاذاة start) */
+.settings-page .page-head{padding:0;text-align:start}
+.settings-page .page-head h1{font-size:40px;line-height:1.2;font-weight:700}
+.settings-page .page-head .sub{display:flex;align-items:center;gap:7px;margin-top:4px;margin-bottom:0;font-size:14px;color:var(--text-3)}
 .settings-page .page-head .sub svg{color:var(--text-2)}
 
 /* اللوحات (التبويبات) */
-.settings-page .panes{padding-block:26px 64px}
+.settings-page .panes{padding-block:28px 0}
 .settings-page .pane{display:none}
 .settings-page .pane.is-active{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;align-items:start;animation:paneIn .32s cubic-bezier(.3,.9,.3,1)}
 @keyframes paneIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -173,21 +130,22 @@ body.settings-page-active{
 /* الأزرار الزجاجية */
 .settings-page .btn{
   --R:20px;display:inline-flex;align-items:center;justify-content:center;gap:9px;
-  height:40px;padding:0 18px;font-size:13.5px;font-weight:700;white-space:nowrap;color:var(--text);
+  height:40px;padding:0 18px;font-size:13.5px;font-weight:600;white-space:nowrap;color:var(--text);
   --glass-shadow:0 4px 12px rgba(0,0,0,.3);
   transition:background .15s,transform .12s;
 }
 .settings-page .btn:hover{background:var(--glass-hover)}
 .settings-page .btn:active{transform:scale(.98)}
+.settings-page .circle.btn{--R:22px;width:44px;height:44px;padding:0}
 .settings-page .btn.sm{--R:17px;height:34px;padding:0 15px;font-size:13px}
-.settings-page .btn.block{--R:23px;width:100%;height:46px;font-size:14.5px}
+.settings-page .btn.block{--R:22px;width:100%;height:44px;font-size:14px}
 .settings-page .btn.is-spinning svg{animation:spin .8s linear}
 @keyframes spin{to{transform:rotate(-360deg)}}
-.settings-page .play-dot{width:26px;height:26px;border-radius:50%;background:var(--text);color:#0a0b0d;display:grid;place-items:center}
+.settings-page .play-dot{width:24px;height:24px;border-radius:50%;background:var(--text);color:var(--bg);display:grid;place-items:center}
 .settings-page .btn.granted{color:var(--text)}
 .settings-page .btn.granted svg{color:var(--text-2)}
 
-/* القوائم المنسدلة (غلاف كبسولي لأن select لا يقبل ::after) */
+/* القوائم المنسدلة */
 .settings-page .sel{
   --R:22px;display:block;width:100%;height:44px;
   --glass-shadow:0 4px 12px rgba(0,0,0,.3);transition:background .15s;
@@ -207,7 +165,7 @@ body.settings-page-active{
 /* الحقول */
 .settings-page .fields{display:grid;gap:16px;padding:20px}
 .settings-page .field{display:grid;gap:9px}
-.settings-page .field-label{padding-inline:6px;font-size:13px;font-weight:700;color:var(--text-2)}
+.settings-page .field-label{padding-inline:6px;font-size:13px;font-weight:600;color:var(--text-2)}
 
 /* الشرائح (Chips) */
 .settings-page .chips{display:flex;flex-wrap:wrap;gap:7px}
@@ -216,18 +174,19 @@ body.settings-page-active{
   background:var(--raised);border:1px solid var(--card-line);font-size:12.5px;color:var(--text-2);
 }
 .settings-page .applied{padding:14px 20px 18px;border-top:1px solid var(--sep);border-radius:0 0 25px 25px;background:rgba(255,255,255,.022)}
-.settings-page .applied-label{display:flex;align-items:center;gap:7px;margin-bottom:10px;font-size:12.5px;font-weight:700;color:var(--text-2)}
+.settings-page .applied-label{display:flex;align-items:center;gap:7px;margin-bottom:10px;font-size:12.5px;font-weight:600;color:var(--text-2)}
 .settings-page .applied .chip{background:rgba(255,255,255,.055);border-color:rgba(255,255,255,.13);color:#e6e7e9}
 
 /* الموقع */
 .settings-page .loc{display:flex;align-items:center;gap:14px;padding:18px 20px}
-.settings-page .loc-pin{flex:none;width:46px;height:46px;border-radius:50%;background:var(--raised);display:grid;place-items:center;color:var(--text)}
+.settings-page .loc-pin{flex:none;width:44px;height:44px;border-radius:50%;background:var(--raised);display:grid;place-items:center;color:var(--text)}
 .settings-page .loc-main{flex:1;min-width:0;display:grid;gap:9px}
-.settings-page .loc-name{font-size:15.5px;line-height:1.45;font-weight:700;text-wrap:balance}
+.settings-page .loc-name{font-size:15px;line-height:1.45;font-weight:600;text-wrap:balance}
 .settings-page .loc-foot{padding:0 20px 18px}
 
 /* الصفوف */
-.settings-page .row{display:flex;align-items:center;gap:14px;min-height:64px;padding:11px 20px}
+.settings-page .row{display:flex;align-items:center;gap:14px;min-height:64px;padding:11px 20px;border-radius:0;transition:none;background:transparent}
+.settings-page .row:hover{background:transparent}
 .settings-page .row + .row{border-top:1px solid var(--sep)}
 .settings-page .ico{flex:none;width:36px;height:36px;border-radius:50%;background:var(--raised);display:grid;place-items:center;color:var(--text-2)}
 .settings-page .row-label{flex:1;font-size:14.5px;font-weight:600;min-width:0}
@@ -247,6 +206,10 @@ body.settings-page-active{
   -webkit-appearance:none;appearance:none;flex:1;height:24px;background:transparent;cursor:pointer;
 }
 .settings-page .range::-webkit-slider-runnable-track{
+  height:6px;border-radius:999px;
+  background:linear-gradient(to left,var(--text) var(--fill),#2c2e31 var(--fill));
+}
+.settings-page .range:active::-webkit-slider-runnable-track{
   height:6px;border-radius:999px;
   background:linear-gradient(to left,var(--text) var(--fill),#2c2e31 var(--fill));
 }
@@ -286,7 +249,7 @@ body.settings-page-active{
 .settings-page .opt:hover{background:var(--raised-2)}
 .settings-page .opt input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
 .settings-page .opt-txt{flex:1;display:grid;gap:4px;min-width:0}
-.settings-page .opt-txt b{font-size:15px;font-weight:700}
+.settings-page .opt-txt b{font-size:15px;font-weight:600}
 .settings-page .opt-txt small{font-size:13px;line-height:1.6;color:var(--text-3)}
 .settings-page .opt-ind{
   flex:none;width:26px;height:26px;border-radius:50%;border:1.5px solid #4a4c50;display:grid;place-items:center;
@@ -332,7 +295,7 @@ body.settings-page-active{
 .settings-page .dp-down svg{left:112px;top:198px}
 .settings-page .dp-left svg{left:26px;top:112px}
 .settings-page .remote-core{
-  --R:54px;position:absolute;left:50%;top:50%;translate:-50% -50%;width:108px;height:108px;
+  --R:54px;position:absolute;left:50%;top:50%;translate:-50% -50%;width:108px;height:108px;border-radius:50%;
   display:grid;align-content:center;justify-items:center;gap:3px;text-align:center;
   --glass-shadow:0 6px 16px rgba(0,0,0,.45);pointer-events:none;
 }
@@ -346,25 +309,18 @@ body.settings-page-active{
    ========================================================================== */
 @media (max-width:860px){
   .settings-page .pane.is-active{grid-template-columns:1fr}
-  .settings-page .wrap{padding-inline:18px}
-  .settings-page .topbar::before{inset-inline:-18px}
-  .settings-page .page-head h1{font-size:38px}
-  .settings-page .seg.nav .seg-item{min-width:0;padding-inline:12px;font-size:13.5px}
+  .settings-page .wrap{padding:104px 18px 48px}
+  .settings-page .topbar{inset:14px 18px auto}
+  .settings-page .page-head h1{font-size:34px}
+  .settings-page .seg.nav .seg-item{min-width:0;padding-inline:12px;font-size:13px}
 }
 @media (max-width:640px){
   .settings-page .topbar{grid-template-columns:auto 1fr auto}
   .settings-page .brand-name{display:none}
-  .settings-page .brand{padding-inline:8px}
+  .settings-page .brand{padding-inline:6px}
 }
 @media (prefers-reduced-motion:reduce){.settings-page, .settings-page *{transition:none!important;animation:none!important}}
-/* Keep the reference page isolated from the library's global window rules. */
-html.settings-page-active{scrollbar-gutter:auto}
-body.settings-page-active{min-width:0;font-size:16px;line-height:normal}
-body.settings-page-active::before{display:none}
-.settings-page .page-head .sub{margin-bottom:0}
-.settings-page .row{border-radius:0;transition:none;background:transparent}
-.settings-page .row:hover{background:transparent}
-.settings-page .glass.btn{transition:background .15s,transform .12s}
-.settings-page .glass.btn:hover{background:var(--glass-hover)}
-.settings-page .glass.btn:active{transform:scale(.98)}
-.settings-page .range:active::-webkit-slider-runnable-track{height:6px;border-radius:999px;background:linear-gradient(to left,var(--text) var(--fill),#2c2e31 var(--fill))}
+
+/* الحفاظ على توحيد الهوامش والتموج الخلفي مع الصفحة الرئيسية دون حجب ::before */
+html.settings-page-active{scrollbar-gutter:stable}
+body.settings-page-active{min-width:0;font-size:15px;line-height:1.5}

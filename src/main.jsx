@@ -9,17 +9,10 @@ import PrayerSettings from './PrayerSettings.jsx';
 import { displayPlaceName } from './engine/display.js';
 import { resolveLocation, readDevicePosition, locationNeedsRefresh, describeLocationError } from './engine/location.js';
 import { buildSchedule, scheduleNeedsRebuild, alarmEvents, upcoming, current as currentPrayerOf, countdownLabel, toNativeEvents, TASK_HORIZON_DAYS, tasksWithinHorizon } from './engine/schedule.js';
-// استيراد المراقب والحاقن من الملف الجديد
-import { observeRims } from './lib/rim.js';
+import { observeRims } from './lib/rim.ts';
 import { applyRimIntensity, readRimIntensity } from './lib/rim-preference.js';
+import { ProgressiveBlur } from './components/ProgressiveBlur.jsx';
 import './styles.css';
-
-// ProgressiveBlur component - حرفي من الملف (JavaScript)
-function ProgressiveBlur({ edge = "top" }) {
-  return <div className={`progressive-blur progressive-blur-${edge}`} aria-hidden="true">
-    {[6, 22].map(radius => <i key={radius} />)}
-  </div>;
-}
 
 const DIG = '٠١٢٣٤٥٦٧٨٩';
 const ar = n => String(n).replace(/\d/g, d => DIG[d]);
@@ -89,12 +82,7 @@ const icons = {
   folder: <><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/><path d="M12 11v5M9.5 13.5h5"/></>,
   sliders: <><path d="M4 8h8M18 8h2M4 16h2M12 16h8"/><circle cx="15" cy="8" r="2.5"/><circle cx="9" cy="16" r="2.5"/></>,
   heart: <path d="M12 20s-7.5-4.6-7.5-10a4.3 4.3 0 0 1 7.5-2.8A4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10Z"/>,
-  volume: <><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4Z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></>,
-  // Apple Exit Icon - السهم المقوس لأعلى (تم استخراجه بدقة)
-  appleExit: <path d="M18 15L6 3M6 15l12-12" />,
-  // Folder/Open Icons (للنقل إلى صفحة الإعدادات)
-  folderOpen: <><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/><path d="M12 11v5M9.5 13.5h5"/></>,
-  folderClose: <><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></>,
+  volume: <><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4Z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></>
 };
 const Icon = ({ name, className = 'i', filled = false }) => <svg className={`${className}${filled ? ' fs' : ''}`} viewBox="0 0 24 24" aria-hidden="true">{icons[name]}</svg>;
 const Transport = ({ type }) => type === 'play'
@@ -104,32 +92,19 @@ const Transport = ({ type }) => type === 'play'
     : <svg className="transport-icon skip-icon" viewBox="0 0 48 30"><path d={type === 'prev' ? 'M23 3 4 15l19 12ZM45 3 26 15l19 12Z' : 'M3 3l19 12L3 27ZM25 3l19 12-19 12Z'}/></svg>;
 
 function App() {
-  // ربط observeRims() في الجذر كما هو مطلوب
   useEffect(() => {
-    const cleanupRim = observeRims();
-    
-    // Progressive Blur - يوضع في جذر الصفحة تحت الكبسولات وفوق المحتوى
-    const blurElement = document.createElement('div');
-    blurElement.className = 'progressive-blur progressive-blur-top';
-    blurElement.setAttribute('aria-hidden', 'true');
-    blurElement.innerHTML = '<i></i><i></i>';
-    document.body.prepend(blurElement);
-
     const broadcastRimIntensity = event => {
       const value = Number(event.detail?.value);
       if (Number.isFinite(value)) emit('island-rim-intensity', { value }).catch(cause => console.error('Tarteel island rim update failed', cause));
     };
     document.addEventListener('tarteel-rim-change', broadcastRimIntensity);
     applyRimIntensity(readRimIntensity(), document);
-    const uninstallRim = installSpecularRim(document);
+    const uninstallRim = observeRims();
     return () => {
-      cleanupRim();
-      blurElement.remove();
       document.removeEventListener('tarteel-rim-change', broadcastRimIntensity);
       uninstallRim();
     };
   }, []);
-
   const initialConfig = readPrayerConfig();
   const [tracks, setTracks] = useState(() => readJson('tarteel.library', []));
   const [favorites, setFavorites] = useState(() => new Set(readJson('tarteel.favorites', [])));
@@ -193,7 +168,7 @@ function App() {
       muted: Boolean(prayerConfig.adhanMuted ?? false),
     }).catch(cause => {
       console.error('Tarteel could not persist adhan preferences for scheduled playback', cause);
-      setError(`تعذّر حفظ تفضيلات الأذان للتنبيه عند تشغيل مهمة Windows: ${String(cause)}`);
+      setError(`تعذر حفظ تفضيلات الأذان للتنبيه عند تشغيل مهمة Windows: ${String(cause)}`);
     });
   }, [prayerConfig.adhanSound, prayerConfig.adhanVolume, prayerConfig.adhanMuted]);
 
@@ -241,7 +216,7 @@ function App() {
 
   const setNativeSleepDeadline = deadline => invoke('set_sleep_deadline', { deadlineMs: deadline }).catch(cause => {
     console.error('Tarteel native sleep timer update failed', cause);
-    setError(`تعذّر حفظ مؤقت النوم في مجدول التطبيق: ${String(cause)}`);
+    setError(`تعذر حفظ مؤقت النوم في مجدول التطبيق: ${String(cause)}`);
   });
 
   const setSleep = value => {
@@ -276,7 +251,7 @@ function App() {
     const expected = tasksWithinHorizon(schedule, now).length;
     try {
       const created = await invoke('sync_windows_tasks', { aheadMs: TASK_HORIZON_DAYS * 24 * 3600 * 1000 });
-      const prefix = 'تعذّر مزامنة مهام الأذان';
+      const prefix = 'تعذر مزامنة مهام الأذان';
       if (created < expected) {
         setError(`تزامن ${created} من ${expected} مهمة أذان فقط؛ قد لا يعمل الأذان أثناء سكون الجهاز.`);
       } else {
@@ -284,7 +259,7 @@ function App() {
       }
     } catch (cause) {
       console.error('Tarteel could not sync Windows tasks', cause);
-      setError(`تعذّر مزامنة مهام الأذان مع Windows Task Scheduler؛ قد لا يعمل الأذان أثناء سكون الجهاز. ${String(cause)}`);
+      setError(`تعذر مزامنة مهام الأذان مع Windows Task Scheduler؛ قد لا يعمل الأذان أثناء سكون الجهاز. ${String(cause)}`);
     }
   };
 
@@ -423,7 +398,7 @@ function App() {
     }).catch(cause => {
       console.error('Tarteel previous playback restoration failed', cause);
       restoreReadyRef.current = true;
-      setError(`تعذّر استعادة موضع التلاوة السابقة: ${String(cause)}`);
+      setError(`تعذر استعادة موضع التلاوة السابقة: ${String(cause)}`);
       if (adhanAlertRef.current) emit('prayer-alarm-restore', adhanAlertRef.current).catch(() => {});
     });
   }, []);
@@ -767,8 +742,8 @@ function App() {
       emit('prayer-resumed', { id: pending.id }).catch(() => {});
     } catch (cause) {
       console.error('Tarteel prayer resume failed', cause);
-      setError(`تعذّر استئناف التلاوة: ${String(cause)}`);
-      emit('prayer-resume-failed', { message: `تعذّر استئناف التلاوة: ${String(cause)}` }).catch(() => {});
+      setError(`تعذر استئناف التلاوة: ${String(cause)}`);
+      emit('prayer-resume-failed', { message: `تعذر استئناف التلاوة: ${String(cause)}` }).catch(() => {});
     }
   };
 
@@ -934,13 +909,13 @@ function App() {
         statePublisherRef.current();
       }),
       listen('prayer-alert-dismissed', () => controlsRef.current.dismissAdhan()),
-      listen('island-error', event => setError(String(event.payload?.message || 'تعذّر تغيير حجم نافذة الجزيرة.')))
+      listen('island-error', event => setError(String(event.payload?.message || 'تعذر تغيير حجم نافذة الجزيرة.')))
     ]).then(([control, ready, alarm, playback, sleepListener, dismiss, islandError]) => {
       unlistenControl = control; unlistenReady = ready; unlistenAlarm = alarm; unlistenPlayback = playback; unlistenSleep = sleepListener; unlistenDismiss = dismiss; unlistenIslandError = islandError;
       emit('main-ready').catch(cause => console.error('Tarteel startup-ready acknowledgement failed', cause));
     }).catch(cause => {
       console.error('Tarteel event listeners failed to initialize', cause);
-      setError(`تعذّر تهيئة ربط أحداث الصوت/الصلاة: ${String(cause)}`);
+      setError(`تعذر تهيئة ربط أحداث الصوت/الصلاة: ${String(cause)}`);
     });
     return () => { unlistenControl?.(); unlistenReady?.(); unlistenAlarm?.(); unlistenPlayback?.(); unlistenSleep?.(); unlistenDismiss?.(); unlistenIslandError?.(); };
   }, []);
@@ -951,132 +926,38 @@ function App() {
     if (currentRef.current !== null) invoke('spatial_audio_set_volume', { volume: value }).catch(cause => console.warn('Tarteel Rust volume update failed', cause));
   };
 
-  // نظام استرداد الملفات المباشر (بدون مجلد) وإخفاء أيقونات المجلد/الفتح من الرئيسية
-  const handleDirectRecovery = async (file) => {
-    try {
-      const result = await invoke('recover_file_direct', { path: file.path });
-      if (result?.error) throw new Error(result.error);
-      setError(`تم استرداد الملف: ${file.file_name}`);
-      setTracks(old => [...old, { ...file, path: result.new_path }]);
-    } catch (cause) {
-      setError(`تعذّر استرداد الملف: ${String(cause)}`);
-    }
-  };
-
-  // نظام "تحديد الكل" والحذف الجماعي (سيتم تنفيذه في صفحة الإعدادات عند وجود أصوات)
-  const handleSelectAll = () => {
-    setFavorites(new Set(tracks.map((_, i) => i)));
-  };
-
-  const handleDeleteAll = async () => {
-    if (!favorites.size) return;
-    try {
-      const paths = [...favorites].map(i => tracks[i].path);
-      await invoke('delete_files', { paths });
-      setTracks(old => old.filter((_, i) => !favorites.has(i)));
-      setFavorites(new Set());
-      setError(`تم حذف ${paths.length} ملفاً.`);
-    } catch (cause) {
-      setError(`تعذّر الحذف الجماعي: ${String(cause)}`);
-    }
-  };
-
   if (prayerSettingsOpen) {
-    return <PrayerSettings 
-      config={prayerConfig} 
-      schedule={prayerSchedule} 
-      audioMode={audioPrefs.spatialMode} 
-      onAudioModeChange={setSpatialMode} 
-      onClose={() => setPrayerSettingsOpen(false)} 
-      onSave={savePrayerSettings} 
-      onPreviewAlarm={previewAlarm}
-      // تمرير خصائص نظام الاسترداد والحذف
-      tracks={tracks}
-      favorites={favorites}
-      onSelectAll={handleSelectAll}
-      onDeleteAll={handleDeleteAll}
-      onRecoverDirect={handleDirectRecovery}
-    />;
+    return <PrayerSettings config={prayerConfig} schedule={prayerSchedule} audioMode={audioPrefs.spatialMode} onAudioModeChange={setSpatialMode} onClose={() => setPrayerSettingsOpen(false)} onSave={savePrayerSettings} onPreviewAlarm={previewAlarm} />;
   }
 
   return <>
-    {/* Progressive Blur */}
     <ProgressiveBlur edge="top" />
-    
     <header className="bar">
       <div className="brand glass rim"><div className="mark">ت</div><b>تَرتيل</b></div>
-      <div className="tabs glass rim" role="group" aria-label="التصفية">
-        <button className="rim" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>المكتبة</button>
-        <button className="rim" aria-pressed={filter === 'fav'} onClick={() => setFilter('fav')}>المفضلة</button>
-      </div>
-      <div className="tools">
-        <label className="search glass rim">
-          <Icon name="search"/>
-          <input value={query} onChange={event => setQuery(event.target.value)} placeholder="ابحث عن سورة أو قارئ" aria-label="بحث"/>
-        </label>
-        {/* إخفاء أيقونات المجلد/الفتح من الصفحة الرئيسية (نقلها لصفحة الإعدادات) */}
-        <button className="circle glass btn rim" aria-label="إعدادات الصلاة والموقع" onClick={() => setPrayerSettingsOpen(true)} style={{ '--R': '26px' }}>
-          {/* Apple Exit Icon - السهم المقوس لأعلى */}
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M18 15L6 3M6 15l12-12" />
-            <path d="M6 15v6h12" />
-          </svg>
-        </button>
-      </div>
+      <div className="tabs glass rim" role="group" aria-label="التصفية"><button className="rim" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>المكتبة</button><button className="rim" aria-pressed={filter === 'fav'} onClick={() => setFilter('fav')}>المفضلة</button></div>
+      <div className="tools"><label className="search glass rim"><Icon name="search"/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="ابحث عن سورة أو قارئ" aria-label="بحث"/></label><button className="circle glass btn rim" aria-label="اختيار مجلد الصوت" onClick={selectFolder}><Icon name="folder"/></button><button className="circle glass btn rim" aria-label="إعدادات الصلاة والموقع" onClick={() => setPrayerSettingsOpen(true)}><Icon name="sliders"/></button></div>
     </header>
     <main>
       <h1>{filter === 'all' ? 'المكتبة' : 'المفضلة'}</h1><p className="sub">{count(visible.length)}</p>
       {error && <p className="error" role="alert">{error}</p>}
       {!tracks.length ? <div className="empty">{busy ? 'جارٍ فحص مجلد الصوت…' : 'اختر مجلد الصوت لبدء مكتبتك'}</div> : visible.length ? <div className="list" role="list">{visible.map(track => {
         const index = tracks.indexOf(track), on = index === current;
-        return <div className={`row${on ? ' on' : ''}`} role="listitem" key={track.path}>
-          <button className="hit" onClick={() => load(index, true)} aria-current={on ? 'true' : undefined}>
-            <span className="cover">{track.cover ? <img src={track.cover} alt="" /> : on && playing ? <span className="eq"><i/><i/><i/></span> : track.file_name.slice(0, 1)}</span>
-            <span className="meta"><b title={track.file_name}>{track.file_name}</b><span>{track.artist || 'ملف صوتي محلي'}</span></span>
-            <span className="dur">{Number(track.duration) > 0 ? fmt(track.duration) : '—'}</span>
-          </button>
-          <button className="fav rim" aria-pressed={favorites.has(index)} aria-label={`المفضلة: ${track.file_name}`} onClick={() => setFavorites(old => { const next = new Set(old); next.has(index) ? next.delete(index) : next.add(index); return next; })}>
-            <Icon name="heart" filled={favorites.has(index)} />
-          </button>
-          <div className="row-menu-wrap">
-            <button className="row-menu-trigger rim" aria-label={`خيارات ${track.file_name}`} aria-haspopup="menu" aria-expanded={menuPath === track.path} onClick={event => { event.stopPropagation(); setMenuPath(menuPath === track.path ? null : track.path); }}>
-              <span aria-hidden="true">···</span>
-            </button>
-            {menuPath === track.path && <div className="row-menu glass" role="menu">
-              <button role="menuitem" onClick={() => { /* إعادة تسمية */ }}>تغيير اسم الملف</button>
-              <button role="menuitem" className="destructive" onClick={() => { /* حذف */ }}>حذف الملف</button>
-            </div>}
-          </div>
-        </div>
-      </div> : <p className="empty">{query.trim() ? 'لا توجد نتائج' : 'لم تُضف أي تلاوة إلى المفضلة بعد'}</p>}
+        return <div className={`row${on ? ' on' : ''}`} role="listitem" key={track.path}><button className="hit" onClick={() => load(index, true)} aria-current={on ? 'true' : undefined}><span className="cover">{track.cover ? <img src={track.cover} alt=""/> : on && playing ? <span className="eq"><i/><i/><i/></span> : track.file_name.slice(0, 1)}</span><span className="meta"><b title={track.file_name}>{track.file_name}</b><span>{track.artist || 'ملف صوتي محلي'}</span></span><span className="dur">{Number(track.duration) > 0 ? fmt(track.duration) : '—'}</span></button><button className="fav rim" aria-pressed={favorites.has(index)} aria-label={`المفضلة: ${track.file_name}`} onClick={() => setFavorites(old => { const next = new Set(old); next.has(index) ? next.delete(index) : next.add(index); return next; })}><Icon name="heart" filled={favorites.has(index)}/></button><div className="row-menu-wrap"><button className="row-menu-trigger rim" aria-label={`خيارات ${track.file_name}`} aria-haspopup="menu" aria-expanded={menuPath === track.path} onClick={event => { event.stopPropagation(); setMenuPath(menuPath === track.path ? null : track.path); }}><span aria-hidden="true">···</span></button>{menuPath === track.path && <div className="row-menu glass" role="menu"><button role="menuitem" onClick={() => renameTrack(track)}>تغيير اسم الملف</button><button role="menuitem" className="destructive" onClick={() => deleteTrack(track)}>حذف الملف</button></div>}</div></div>;
+      })}</div> : <p className="empty">{query.trim() ? 'لا توجد نتائج' : 'لم تُضف أي تلاوة إلى المفضلة بعد'}</p>}
     </main>
-    <footer className="player glass big">
-      <div className="pr">
-        <div className="now">
-          {active ? <div className="cover">{active.cover ? <img src={active.cover} alt="" /> : on && playing ? <span className="eq"><i/><i/><i/></span> : active.file_name.slice(0, 1)}</div> : <div className="cover">ت</div>}
-          <div className="meta"><b title={active?.file_name || ''}>{active?.title || active?.file_name || ''}</b><span>{active?.artist || ''}</span></div>
-        </div>
-        <div className="ctl">
-          <button className="tbtn rim" onClick={() => step(-1)} aria-label="السابق"><Transport type="prev" /></button>
-          <button className="tbtn play rim" onClick={toggle} aria-label={playing ? 'إيقاف مؤقت' : 'تشغيل'}>{playing ? <Transport type="pause" /> : <Transport type="play" />}</button>
-          <button className="tbtn rim" onClick={() => step(1)} aria-label="التالي"><Transport type="next" /></button>
-        </div>
-        <div className="vol">
-          <input type="range" min="0" max="100" value={volume} onChange={changeVolume} style={{ '--p': `${volume}%` }} aria-label="مستوى الصوت" />
-          <Icon name="volume" />
-        </div>
-      </div>
-      <div className="seek">
-        <span>{fmt(pos)}</span>
-        <input type="range" min="0" max={duration || 0} step="any" value={Math.min(pos, duration || 0)} onChange={seek} style={{ '--p': `${duration ? pos / duration * 100 : 0}%` }} aria-label="التقدّم" />
-        <span>{fmt(duration)}</span>
-      </div>
-    </footer>
+    <footer className="player glass big"><div className="pr"><div className="now">{active ? <div className="cover">{active.cover ? <img src={active.cover} alt=""/> : active.file_name.slice(0, 1)}</div> : <div className="cover">ت</div>}<div className="meta"><b title={active?.file_name || ''}>{active?.title || active?.file_name || ''}</b><span>{active?.artist || ''}</span></div></div><div className="ctl"><button className="tbtn rim" onClick={() => step(-1)} aria-label="السابق"><Transport type="prev"/></button><button className="tbtn play rim" onClick={toggle} aria-label={playing ? 'إيقاف مؤقت' : 'تشغيل'}>{playing ? <Transport type="pause"/> : <Transport type="play"/>}</button><button className="tbtn rim" onClick={() => step(1)} aria-label="التالي"><Transport type="next"/></button></div><div className="vol"><input type="range" min="0" max="100" value={volume} onChange={changeVolume} style={{ '--p': `${volume}%` }} aria-label="مستوى الصوت"/><Icon name="volume"/></div></div><div className="seek"><span>{fmt(pos)}</span><input type="range" min="0" max={duration || 0} step="any" value={Math.min(pos, duration || 0)} onChange={seek} style={{ '--p': `${duration ? pos / duration * 100 : 0}%` }} aria-label="التقدّم"/><span>{fmt(duration)}</span></div></footer>
   </>;
 }
 
 /**
  * حاجز أخطاء أعلى الشجرة.
+ *
+ * لماذا وُجد: خطأ واحد في أي مكوّن أثناء الرسم يُفرّغ شجرة React بالكامل،
+ * فيظهر التطبيق كشاشة سوداء بلا أي تفسير للمستخدم أو للمطوّر — وهو ما حدث
+ * فعلًا عندما استقبل PrayerSettings خاصية غير معرّفة.
+ *
+ * هذا الحاجز لا يصلح الخطأ؛ وظيفته أن يجعل الفشل مرئيًا وقابلًا للتشخيص
+ * بدل أن يختفي. أي خطأ غير متوقع يظهر برساله الحقيقية.
  */
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -1121,5 +1002,5 @@ class ErrorBoundary extends React.Component {
 }
 
 createRoot(document.getElementById('root')).render(
-  <ErrorBoundary><App /></ErrorBoundary>
+  <ErrorBoundary><App/></ErrorBoundary>
 );

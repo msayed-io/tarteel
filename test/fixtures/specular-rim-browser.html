@@ -6,7 +6,7 @@
   <title>Specular rim pixel smoke fixture</title>
   <link rel="stylesheet" href="../../src/styles.css">
   <style>
-    html, body { width: 1100px; height: 1200px; min-width: 1100px; margin: 0; overflow: visible; background: #080808; }
+    html, body { width: 1100px; height: 2000px; min-width: 1100px; margin: 0; overflow: visible; background: #080808; }
     body { position: relative; }
     #app { position: static; }
     .rim-host { position: absolute; left: 20px; width: 370px; height: 80px; overflow: visible; background: #000; }
@@ -31,7 +31,6 @@
     #calCircle44, #calCircle36 { position: absolute; left: 10px; top: 10px; border-radius: 50%; background: transparent; }
     #calCircle44 { width: 44px; height: 44px; }
     #calCircle36 { width: 36px; height: 36px; }
-    .calibration { --rim-image: linear-gradient(#fff,#fff); --rim-effective: 1; }
     #scrollHost { position: absolute; left: 20px; top: 930px; width: 370px; height: 80px; background: #000; }
     #scrollProbe { left: 10px; top: 10px; }
     #affineHost, #calAffineHost { position: absolute; left: 20px; top: 1100px; width: 1000px; height: 300px; background: #000; }
@@ -55,48 +54,73 @@
     <section id="affineHost"><button id="affineProbe" class="probe rim" aria-label="affine transform"></button></section>
     <section id="nestedHost" class="glass"><button id="nestedProbe" class="probe rim" aria-label="nested glass control"></button></section>
   </div>
-  <section id="calPillHost" class="rim-host"><div id="calPill" class="probe rim calibration"></div></section>
-  <section id="calCircle44Host"><div id="calCircle44" class="rim calibration"></div></section>
-  <section id="calCircle36Host"><div id="calCircle36" class="rim calibration"></div></section>
-  <section id="calAffineHost"><div id="calAffineProbe" class="probe rim calibration"></div></section>
+  <section id="calPillHost" class="rim-host"><div id="calPill" class="probe" data-qf-rim="single"></div></section>
+  <section id="calCircle44Host"><div id="calCircle44" data-qf-rim="single"></div></section>
+  <section id="calCircle36Host"><div id="calCircle36" data-qf-rim="single"></div></section>
+  <section id="calAffineHost"><div id="calAffineProbe" class="probe" data-qf-rim="single"></div></section>
   <script type="module">
-    import { installSpecularRim, rasterizeSpecularRim } from '../../src/lib/specular-rim.js';
-    const ringUrl = (width, height, radius, transform) => {
-      const image = rasterizeSpecularRim({ width, height, radius, transform, devicePixelRatio: window.devicePixelRatio, includeLight: false });
-      const canvas = document.createElement('canvas');
-      canvas.width = image.width;
-      canvas.height = image.height;
+    import { observeRims } from '../../src/lib/rim.ts';
+    import { IDENTITY, sampleRim } from '../../src/lib/specular-rim.ts';
+
+    function paintCalibration(host, w, h, r, m = IDENTITY) {
+      const dpr = window.devicePixelRatio || 1;
+      const scale = Math.max(Math.hypot(m[0], m[1]), Math.hypot(m[2], m[3]), 0.01);
+      const pw = Math.max(1, Math.ceil(w * dpr * scale - 1e-4));
+      const ph = Math.max(1, Math.ceil(h * dpr * scale - 1e-4));
+      const pixels = new Uint8ClampedArray(pw * ph * 4);
+      for (let row = 0; row < ph; row += 1) {
+        const y = (row + 0.5) * h / ph;
+        for (let col = 0; col < pw; col += 1) {
+          const s = sampleRim((col + 0.5) * w / pw, y, w, h, r, m, dpr);
+          if (!s.coverage) continue;
+          const at = (row * pw + col) * 4;
+          pixels[at] = pixels[at + 1] = pixels[at + 2] = 255;
+          pixels[at + 3] = Math.round(255 * s.coverage);
+        }
+      }
+      let canvas = host.querySelector('canvas.qf-specular-rim');
+      if (!canvas) {
+        canvas = document.createElement('canvas');
+        canvas.className = 'qf-specular-rim';
+        canvas.setAttribute('aria-hidden', 'true');
+        host.append(canvas);
+      }
+      canvas.width = pw;
+      canvas.height = ph;
       const context = canvas.getContext('2d');
-      const pixels = context.createImageData(image.width, image.height);
-      pixels.data.set(image.data);
-      context.putImageData(pixels, 0, 0);
-      return `url("${canvas.toDataURL('image/png')}")`;
-    };
-    document.getElementById('calPill').style.setProperty('--rim-image', ringUrl(350, 60, 30));
-    document.getElementById('calCircle44').style.setProperty('--rim-image', ringUrl(44, 44, 22));
-    document.getElementById('calCircle36').style.setProperty('--rim-image', ringUrl(36, 36, 18));
+      context.putImageData(new ImageData(pixels, pw, ph), 0, 0);
+    }
+
+    paintCalibration(document.getElementById('calPill'), 350, 60, 30);
+    paintCalibration(document.getElementById('calCircle44'), 44, 44, 22);
+    paintCalibration(document.getElementById('calCircle36'), 36, 36, 18);
+
+    observeRims();
+
     window.setAffineMatrix = async transform => {
       const { a, b, c, d } = transform;
       const css = `matrix(${a},${b},${c},${d},0,0)`;
       document.getElementById('affineProbe').style.transform = css;
       const calibration = document.getElementById('calAffineProbe');
       calibration.style.transform = css;
-      calibration.style.setProperty('--rim-image', ringUrl(350, 60, 30, transform));
+      paintCalibration(calibration, 350, 60, 30, [a, b, c, d]);
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     };
     await window.setAffineMatrix({ a: 2, b: 0, c: 0, d: 1 });
-    installSpecularRim(document.getElementById('app'));
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
     window.setRedRim = () => {
-      const image = rasterizeSpecularRim({ width: 350, height: 60, radius: 30, devicePixelRatio: window.devicePixelRatio, color: [255, 0, 0] });
-      const canvas = document.createElement('canvas');
-      canvas.width = image.width;
-      canvas.height = image.height;
+      const canvas = document.querySelector('#redProbe > canvas.qf-specular-rim');
       const context = canvas.getContext('2d');
-      const pixels = context.createImageData(image.width, image.height);
-      pixels.data.set(image.data);
-      context.putImageData(pixels, 0, 0);
-      document.getElementById('redProbe').style.setProperty('--rim-image', `url("${canvas.toDataURL('image/png')}")`);
+      const data = context.getImageData(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < data.data.length; i += 4) {
+        if (data.data[i + 3] > 0) {
+          data.data[i] = 255;
+          data.data[i + 1] = 0;
+          data.data[i + 2] = 0;
+        }
+      }
+      context.putImageData(data, 0, 0);
     };
     window.animateBackdrop = () => { document.getElementById('motionHost').style.backgroundColor = 'rgb(100,100,100)'; };
     window.rimTestReady = true;

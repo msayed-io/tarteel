@@ -56,7 +56,7 @@ export function rasterRim(w:number,h:number,r:number,m:Linear=IDENTITY,dpr=1) {
     const rightEnd=Math.min(pw,Math.ceil((w-outer)*pw/w));
     for(let col=full?0:left;col<(full?pw:rightEnd);col++) {
       if(!full&&col>=leftEnd&&col<right){col=right-1;continue;}
-      const s=sampleRim((col+.5)*w/pw,y,w,h,r,m,dpr);
+      const s=sampleRim((col+.5)*w/pw,y,w,h,radius,m,dpr);
       if(!s.coverage)continue;
       const at=(row*pw+col)*4;
       pixels[at]=pixels[at+1]=pixels[at+2]=255;

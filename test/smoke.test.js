@@ -89,8 +89,8 @@ describe('Tarteel production surface', () => {
     const css = await read('src/PrayerSettings.css');
     const settings = await read('src/PrayerSettingsPage.jsx');
     const main = await read('src/main.jsx');
-    expect(css).toContain('max-width:1134px');
-    expect(css).toContain('padding-inline:42px');
+    expect(css).toContain('max-width:1040px');
+    expect(css).toContain('padding:112px 32px 64px');
     expect(css).toContain('scrollbar-width:none');
     expect(css).toContain('body.settings-page-active');
     expect(css).not.toContain('prayer-settings-backdrop');

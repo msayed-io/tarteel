@@ -88,16 +88,22 @@ describe('صفحة إعدادات تَرتيل', () => {
     expect(logic).toContain('await onSave(payload)');
   });
 
-  it('يحافظ على قيم التصميم والحافة والريموت الدائري حرفيًا مع إخفاء شريط التمرير', () => {
+  it('يوحّد قيم التصميم مع الرئيسية ويعتمد الحافة اللامعة الفيزيائية والتدرج الضبابي وسهم الرجوع المقوس', () => {
     for (const value of [
       '--bg:#0a0b0d', '--card:#151617', '--card-line:#252628', '--raised:#1d1f22',
-      '--pill:#36383b', '--rim-rgb:255 255 255', '--rim:1', '--rim-w:1px',
-      'max-width:1134px', 'padding-inline:42px', 'height:54px', 'font-size:48px',
-      'scrollbar-width:none', 'mask-composite:exclude', '-webkit-mask-composite:xor',
-      'clip-path:path(', 'width:248px;height:248px', 'prefers-reduced-transparency:reduce',
-      'prefers-reduced-motion:reduce',
+      '--pill:rgba(255,255,255,.14)', '--rim:1', '--glass-fill:rgba(30,32,37,.58)',
+      '--glass-blur:blur(36px) saturate(180%)', 'max-width:1040px',
+      'padding:112px 32px 64px', 'height:44px', 'font-size:40px',
+      'scrollbar-width:none', 'clip-path:path(', 'width:248px;height:248px',
+      'prefers-reduced-transparency:reduce', 'prefers-reduced-motion:reduce',
     ]) expect(css).toContain(value);
+    expect(css).not.toContain('mask-composite');
+    expect(css).not.toContain('::after');
+    expect(css).not.toContain('.topbar::before');
     expect(css).not.toContain('--accent');
     expect(css).not.toContain('--ps-blue');
+    expect(page).toContain('<ProgressiveBlur edge="top" />');
+    expect(page).toContain('M20 9H9.5a5.5 5.5 0 0 0 0 11H13');
+    expect(main).toContain('<Icon name="sliders"/>');
   });
 });

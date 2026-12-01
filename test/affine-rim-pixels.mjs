@@ -143,8 +143,8 @@ export async function checkAffineRimPixels(page, dpr) {
         const point = metric.pointAtScreen(anchor + extent * fraction);
         const n = normal(point, matrix);
         const mapped = mapPoint(point, matrix);
-        const angular = Math.max(0, sign * (n.x + n.y) * INV) ** 6;
-        const expected = 0.06 + Math.min(amplitude * angular, amplitude * (1 - fraction) ** 3);
+        const dot = -(n.x + n.y) * INV;
+        const expected = 0.06 + 0.54 * Math.max(0, dot) ** 6 + 0.28 * Math.max(0, -dot) ** 6;
         const alpha = sampleActualAlpha(actual, mask,
           (100 + mapped.x - n.x * 0.5) * dpr, (80 + mapped.y - n.y * 0.5) * dpr, dpr);
         assert.ok(Math.abs(alpha - expected) <= 0.055,

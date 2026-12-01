@@ -5,9 +5,9 @@ import { existsSync } from 'node:fs';
 import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { transform } from 'esbuild';
 import { chromium } from 'playwright';
 import { PNG } from 'pngjs';
-import { roundedRectBoundaryPoint, roundedRectDistance } from '../src/lib/specular-rim.js';
 import { checkAffineRimPixels } from './affine-rim-pixels.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -18,6 +18,16 @@ const server = createServer(async (request, response) => {
     const pathname = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
     const path = resolve(root, `.${pathname}`);
     if (path !== root && !path.startsWith(`${root}${sep}`)) throw new Error('Path outside project root');
+    if (extname(path) === '.ts') {
+      const transformed = await transform(await readFile(path, 'utf8'), {
+        loader: 'ts',
+        format: 'esm',
+        sourcefile: pathname,
+      });
+      response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      response.end(transformed.code);
+      return;
+    }
     const body = await readFile(path);
     response.writeHead(200, { 'content-type': types[extname(path)] || 'application/octet-stream' });
     response.end(body);
@@ -26,6 +36,17 @@ const server = createServer(async (request, response) => {
     response.end('not found');
   }
 });
+
+function roundedRectDistance(x, y, width, height, radius) {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  const px = x - width / 2;
+  const py = y - height / 2;
+  const qx = Math.abs(px) - (width / 2 - r);
+  const qy = Math.abs(py) - (height / 2 - r);
+  const ox = Math.max(qx, 0);
+  const oy = Math.max(qy, 0);
+  return Math.min(Math.max(qx, qy), 0) + Math.hypot(ox, oy) - r;
+}
 
 function pixel(image, x, y) {
   const px = Math.max(0, Math.min(image.width - 1, Math.floor(x)));
@@ -66,19 +87,8 @@ function calibratedAlphaNear(actual, calibration, x, y, radius) {
       if (coverage > best.coverage) best = { x: px, y: py, coverage };
     }
   }
-  assert.ok(best.coverage > 0, 'a nearby station has measurable CSS-mask coverage');
-  const actualRed = pixel(actual, best.x, best.y)[0];
-  if (actualRed === 0) console.log('station pixel debug', { x, y, radius, best, actualSize: [actual.width, actual.height], calibrationSize: [calibration.width, calibration.height] });
-  return actualRed / best.coverage;
-}
-
-function stationPoint(width, height, radius, lower, fraction, extent) {
-  const top = width - 2 * radius;
-  const side = height - 2 * radius;
-  const arc = radius * Math.PI / 2;
-  const perimeter = 2 * (top + side) + 4 * arc;
-  const peak = lower ? top + arc + side + arc / 2 : perimeter - arc / 2;
-  return roundedRectBoundaryPoint(width, height, radius, peak + extent * fraction);
+  assert.ok(best.coverage > 0, 'a nearby point has measurable calibration coverage');
+  return pixel(actual, best.x, best.y)[0] / best.coverage;
 }
 
 async function capture(page, selector) {
@@ -95,16 +105,81 @@ function assertNear(actual, expected, tolerance, label) {
     `${label}: expected ${expected.toFixed(3)} ± ${tolerance}, got ${actual.toFixed(3)}`);
 }
 
-async function cssImage(page, selector) {
-  return page.locator(selector).evaluate(element => getComputedStyle(element).getPropertyValue('--rim-image').trim());
+async function canvasInfo(page, selector) {
+  return page.locator(selector).evaluate(element => {
+    const canvas = element.querySelector(':scope > canvas.qf-specular-rim');
+    if (!canvas) return null;
+    return { width: canvas.width, height: canvas.height, dataUrl: canvas.toDataURL('image/png') };
+  });
 }
 
-function pngInfo(cssValue) {
-  const encoded = cssValue.match(/base64,([^\")]+)/)?.[1];
-  if (!encoded) return 'no PNG data URL';
+function pngSummary(info) {
+  if (!info?.dataUrl) return 'no canvas';
+  const encoded = info.dataUrl.match(/base64,(.+)$/)?.[1] || '';
   const bytes = Buffer.from(encoded, 'base64');
-  const image = PNG.sync.read(bytes);
-  return `${image.width}x${image.height}/${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}`;
+  return `${info.width}x${info.height}/${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}`;
+}
+
+async function verifyProgressiveBlur(browser) {
+  const css = await readFile(resolve(root, 'src/styles.css'), 'utf8');
+  const html = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>${css}</style></head>
+    <body style="margin:0;min-height:2000px;background:#0A0B0D">
+      <div class="progressive-blur progressive-blur-top" aria-hidden="true"><i></i><i></i></div>
+      <header class="bar"><div class="brand glass rim"><div class="mark">ت</div><b>تَرتيل</b></div></header>
+    </body></html>`;
+  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+  const page = await context.newPage();
+  await page.setContent(html, { waitUntil: 'load' });
+  const metrics = await page.evaluate(() => {
+    const blur = document.querySelector('.progressive-blur');
+    const bar = document.querySelector('.bar');
+    const passes = [...blur.querySelectorAll('i')];
+    const blurStyle = getComputedStyle(blur);
+    const barStyle = getComputedStyle(bar);
+    const passStyles = passes.map(p => ({
+      display: getComputedStyle(p).display,
+      backdropFilter: getComputedStyle(p).backdropFilter,
+      maskImage: getComputedStyle(p).maskImage,
+      height: p.getBoundingClientRect().height,
+    }));
+    return {
+      position: blurStyle.position,
+      top: blurStyle.top,
+      zIndex: Number(blurStyle.zIndex),
+      barZIndex: Number(barStyle.zIndex),
+      pointerEvents: blurStyle.pointerEvents,
+      height: blur.getBoundingClientRect().height,
+      passCount: passes.length,
+      passStyles,
+    };
+  });
+  assert.equal(metrics.position, 'fixed');
+  assert.equal(metrics.top, '0px');
+  assert.equal(metrics.zIndex, 18);
+  assert.ok(metrics.barZIndex > metrics.zIndex, 'topbar sits above progressive blur');
+  assert.equal(metrics.pointerEvents, 'none');
+  assertNear(metrics.height, 104, 1, 'progressive blur height calc(16px + 88px)');
+  assert.equal(metrics.passCount, 2);
+  assert.match(metrics.passStyles[0].backdropFilter, /blur\(6px\)/);
+  assert.match(metrics.passStyles[1].backdropFilter, /blur\(22px\)/);
+  assert.match(metrics.passStyles[0].maskImage, /linear-gradient/);
+  assert.match(metrics.passStyles[1].maskImage, /linear-gradient/);
+  assertNear(metrics.passStyles[1].height / metrics.height, 0.7, 0.02, 'second pass covers top 70%');
+
+  const session = await context.newCDPSession(page);
+  await session.send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }],
+  });
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.progressive-blur i')).display === 'none');
+  const reduced = await page.evaluate(() => ({
+    backgroundImage: getComputedStyle(document.querySelector('.progressive-blur')).backgroundImage,
+    passDisplays: [...document.querySelectorAll('.progressive-blur i')].map(p => getComputedStyle(p).display),
+  }));
+  assert.match(reduced.backgroundImage, /linear-gradient/);
+  assert.deepEqual(reduced.passDisplays, ['none', 'none']);
+  await session.detach();
+  await context.close();
+  console.log('PASS browser ProgressiveBlur: fixed non-interactive z-index 18, two masked 6px/22px passes, and reduced-transparency fallback.');
 }
 
 async function verifyIslandAppearance(browser) {
@@ -174,6 +249,7 @@ async function run() {
   });
   try {
     await verifyIslandAppearance(browser);
+    await verifyProgressiveBlur(browser);
     for (const dpr of [1, 2, 3]) {
       const context = await browser.newContext({ viewport: { width: 1100, height: 1000 }, deviceScaleFactor: dpr });
       const page = await context.newPage();
@@ -183,8 +259,21 @@ async function run() {
       await page.waitForFunction(() => window.rimTestReady === true);
       await page.waitForTimeout(60);
       assert.deepEqual(errors, [], `Chromium page errors at DPR ${dpr}×`);
-      assert.ok(await page.evaluate(() => getComputedStyle(document.getElementById('blackProbe'), '::after').backgroundImage.startsWith('url(')),
-        `the actual rasterized rim PNG is attached at DPR ${dpr}×`);
+
+      const mounting = await page.evaluate(() => ({
+        blackDataset: document.getElementById('blackProbe').getAttribute('data-qf-rim'),
+        blackCanvas: Boolean(document.querySelector('#blackProbe > canvas.qf-specular-rim')),
+        nestedDataset: document.getElementById('nestedProbe').getAttribute('data-qf-rim'),
+        nestedCanvas: Boolean(document.querySelector('#nestedProbe > canvas.qf-specular-rim')),
+        glassDataset: document.getElementById('glassTest').getAttribute('data-qf-rim'),
+        glassCanvas: Boolean(document.querySelector('#glassTest > canvas.qf-specular-rim')),
+      }));
+      assert.equal(mounting.blackDataset, 'single');
+      assert.equal(mounting.blackCanvas, true);
+      assert.equal(mounting.nestedDataset, 'nested');
+      assert.equal(mounting.nestedCanvas, true);
+      assert.equal(mounting.glassDataset, null);
+      assert.equal(mounting.glassCanvas, false);
 
       const black = await capture(page, '#blackHost');
       const light = await capture(page, '#lightHost');
@@ -199,18 +288,6 @@ async function run() {
       const lightBase = pixel(light, centerX, centerY)[0];
       const blackAlpha = cssAlphaOver(blackBase, blackRim);
       const lightAlpha = cssAlphaOver(lightBase, lightRim);
-      if (blackRim === blackBase) {
-        console.log('rim CSS debug', black.width, black.height, black.data.length / (black.width * black.height), pixel(black, 0, 0), pixel(black, 20, 20), pixel(black, 185, 40), await page.evaluate(() => {
-          const element = document.getElementById('blackProbe');
-          const host = document.getElementById('blackHost');
-          const pseudo = getComputedStyle(element, '::after');
-          const rect = element.getBoundingClientRect();
-          return { hostBg: getComputedStyle(host).backgroundColor, elementBg: getComputedStyle(element).backgroundColor,
-            rect: [rect.x, rect.y, rect.width, rect.height], image: getComputedStyle(element).getPropertyValue('--rim-image').slice(0, 80),
-            display: pseudo.display, opacity: pseudo.opacity, background: pseudo.backgroundImage.slice(0, 80), mask: pseudo.maskComposite,
-            webkitMask: pseudo.webkitMaskComposite, padding: pseudo.padding, radii: pseudo.borderRadius };
-        }));
-      }
       assertNear(blackAlpha, 0.1275, 0.035, `black-background upper-straight I(n) pixel at DPR ${dpr}×`);
       assertNear(lightAlpha, blackAlpha, 0.035, `light-background alpha invariance at DPR ${dpr}×`);
       assert.ok(Math.max(...pixel(black, centerX, centerY)) <= 1, `black interior remains clean at DPR ${dpr}×`);
@@ -229,39 +306,18 @@ async function run() {
       const offset = 30 * (1 - 1 / Math.sqrt(2)) + 0.5 / Math.sqrt(2);
       const upperPeak = peakAt(offset, offset);
       const lowerPeak = peakAt(350 - offset, 60 - offset);
-      assertNear(upperPeak, 0.60, 0.10, `upper-left rounded-corner peak at DPR ${dpr}×`);
-      assertNear(lowerPeak, 0.34, 0.10, `lower-right rounded-corner peak at DPR ${dpr}×`);
-      const topExtent = Math.min(48, 0.32 * (350 + 60) / Math.SQRT2);
-      const bottomExtent = Math.min(36, 0.30 * (350 + 60) / Math.SQRT2);
-      const fractions = [0, 0.25, 0.5, 0.75, 1];
-      const upperStops = [0.60, 0.2896875, 0.1275, 0.0684375, 0.06];
-      const lowerStops = [0.34, 0.178125, 0.095, 0.064375, 0.06];
-      const stationSamples = { upper: [], lower: [] };
-      fractions.forEach((fraction, index) => {
-        for (const [lower, extent, expected] of [
-          [false, topExtent, upperStops[index]],
-          [true, bottomExtent, lowerStops[index]],
-        ]) {
-          const point = stationPoint(350, 60, 30, lower, fraction, extent);
-          const actual = calibratedAlphaNear(pill, calibrationPill, (10 + point.x) * scale, (10 + point.y) * scale, 0.75 * scale);
-          assertNear(actual, expected, 0.055, `${lower ? 'lower' : 'upper'} cubic fade station ${fraction} at DPR ${dpr}×`);
-          stationSamples[lower ? 'lower' : 'upper'].push(Number(actual.toFixed(5)));
-        }
-      });
+      const upperRight = calibratedAlphaNear(pill, calibrationPill, (10 + 350 - offset) * scale, (10 + offset) * scale, 0.75 * scale);
+      const bottomLeft = calibratedAlphaNear(pill, calibrationPill, (10 + offset) * scale, (10 + 60 - offset) * scale, 0.75 * scale);
+      assertNear(upperPeak, 0.60, 0.08, `upper-left rounded-corner peak at DPR ${dpr}×`);
+      assertNear(lowerPeak, 0.34, 0.08, `lower-right rounded-corner peak at DPR ${dpr}×`);
+      assertNear(upperRight, 0.06, 0.035, `upper-right minimum I(n) at DPR ${dpr}×`);
+      assertNear(bottomLeft, 0.06, 0.035, `lower-left minimum I(n) at DPR ${dpr}×`);
       const upperStraightMidpoint = calibratedAlphaNear(
         pill, calibrationPill, centerX, (10 + 0.5) * scale, 0.75 * scale);
       const lowerStraightMidpoint = calibratedAlphaNear(
         pill, calibrationPill, centerX, (10 + 59.5) * scale, 0.75 * scale);
       assertNear(upperStraightMidpoint, 0.1275, 0.035, `I(n) at upper straight midpoint at DPR ${dpr}×`);
       assertNear(lowerStraightMidpoint, 0.095, 0.035, `I(n) at lower straight midpoint at DPR ${dpr}×`);
-      const upperRecovery = stationPoint(350, 60, 30, false, 54 / 48, 48);
-      const lowerRecovery = stationPoint(350, 60, 30, true, 42 / 36, 36);
-      assertNear(calibratedAlphaNear(pill, calibrationPill, (10 + upperRecovery.x) * scale,
-        (10 + upperRecovery.y) * scale, 0.75 * scale), 0.09375, 0.04,
-      `upper smooth handoff to I(n) at DPR ${dpr}×`);
-      assertNear(calibratedAlphaNear(pill, calibrationPill, (10 + lowerRecovery.x) * scale,
-        (10 + lowerRecovery.y) * scale, 0.75 * scale), 0.0775, 0.04,
-      `lower smooth handoff to I(n) at DPR ${dpr}×`);
 
       const circle44 = await capture(page, '#circle44');
       const circle36 = await capture(page, '#circle36');
@@ -273,9 +329,9 @@ async function run() {
         (10 + smallOffset44) * scale, (10 + smallOffset44) * scale);
       const circle36Peak = calibratedAlpha(circle36, calCircle36, smallOffset36 * scale, smallOffset36 * scale,
         (10 + smallOffset36) * scale, (10 + smallOffset36) * scale);
-      assertNear(circle44Peak, 0.60, 0.12, `44×44 corner peak at DPR ${dpr}×`);
-      assertNear(circle36Peak, 0.60, 0.12, `36×36 corner peak at DPR ${dpr}×`);
-      assertNear(circle44Peak, circle36Peak, 0.12, `small-control peak consistency at DPR ${dpr}×`);
+      assertNear(circle44Peak, 0.60, 0.10, `44×44 corner peak at DPR ${dpr}×`);
+      assertNear(circle36Peak, 0.60, 0.10, `36×36 corner peak at DPR ${dpr}×`);
+      assertNear(circle44Peak, circle36Peak, 0.10, `small-control peak consistency at DPR ${dpr}×`);
 
       await page.evaluate(() => window.setRedRim());
       const red = await capture(page, '#redHost');
@@ -297,7 +353,7 @@ async function run() {
           const offset = (py * red.width + px) * channels;
           if (red.data[offset] - red.data[offset + 1] <= 4) continue;
           const x = (px + 0.5) / scale - 10;
-          const { distance } = roundedRectDistance(x, y, 350, 60, 30);
+          const distance = roundedRectDistance(x, y, 350, 60, 30);
           if (distance < -1 - aaHalfPixel || distance > aaHalfPixel) {
             redLeaksOutsideRim += 1;
             if (redLeakSamples.length < 8) redLeakSamples.push({ x, y, distance, rgb: [...red.data.slice(offset, offset + 3)] });
@@ -306,15 +362,14 @@ async function run() {
       }
       assert.equal(redLeaksOutsideRim, 0,
         `temporary red remains within the 1 CSS-pixel SDF stroke and its half-device-pixel AA at DPR ${dpr}×; ${redLeaksOutsideRim} outside pixels ${JSON.stringify(redLeakSamples)}`);
-      console.log(`MEASURED pixels DPR ${dpr}× ${JSON.stringify({ peaks: [upperPeak, lowerPeak], midpoints: [upperStraightMidpoint, lowerStraightMidpoint], stations: stationSamples, smallPeaks: [circle44Peak, circle36Peak], strokePx: lineRows / dpr, redOutsidePixels: redLeaksOutsideRim })}`);
-      console.log(`PASS browser pixels DPR ${dpr}×: 1 CSS-pixel SDF stroke, red-ring containment, both backgrounds, both peaks, all 10 cubic stops, and 44/36px controls.`);
+      console.log(`MEASURED pixels DPR ${dpr}× ${JSON.stringify({ peaks: [upperPeak, lowerPeak, upperRight, bottomLeft], midpoints: [upperStraightMidpoint, lowerStraightMidpoint], smallPeaks: [circle44Peak, circle36Peak], strokePx: lineRows / dpr, redOutsidePixels: redLeaksOutsideRim })}`);
 
       const nested = await capture(page, '#nestedHost');
       const nestedAlpha = cssAlphaOver(pixel(nested, centerX, centerY)[0], pixel(nested, topX, topY)[0]);
       assertNear(nestedAlpha, blackAlpha * 0.85, 0.015, `nested glass scales the actual rim pixels by 0.85 at DPR ${dpr}×`);
       await checkAffineRimPixels(page, dpr);
 
-      const movingBeforeImage = await cssImage(page, '#moveProbe');
+      const movingBeforeInfo = await canvasInfo(page, '#moveProbe');
       const backgroundSample = async () => {
         const image = await capture(page, '#motionHost');
         const edge = pixel(image, topX, topY)[0];
@@ -325,21 +380,20 @@ async function run() {
       await page.evaluate(() => window.animateBackdrop());
       await page.waitForTimeout(200);
       const movingDuring = await backgroundSample();
-      const movingDuringImage = await cssImage(page, '#moveProbe');
+      const movingDuringInfo = await canvasInfo(page, '#moveProbe');
       await page.waitForTimeout(250);
       const movingAfter = await backgroundSample();
-      const movingAfterImage = await cssImage(page, '#moveProbe');
+      const movingAfterInfo = await canvasInfo(page, '#moveProbe');
       for (const [name, sample] of [['before', movingBefore], ['during', movingDuring], ['after', movingAfter]]) {
         assertNear(sample.alpha, 0.1275, 0.035, `${name} animated-background rim alpha at DPR ${dpr}×`);
       }
       assert.ok(movingAfter.base > movingBefore.base + 25, `the moving background visibly changed at DPR ${dpr}×`);
-      assert.equal(movingDuringImage, movingBeforeImage, `background motion does not regenerate or shift the rim at DPR ${dpr}×`);
-      assert.equal(movingAfterImage, movingBeforeImage, `the final moving background retains the same rim field at DPR ${dpr}×`);
-      console.log(`PASS browser animated background DPR ${dpr}×: constant rim field and alpha over three animation frames.`);
+      assert.equal(movingDuringInfo.dataUrl, movingBeforeInfo.dataUrl, `background motion does not regenerate or shift the rim at DPR ${dpr}×`);
+      assert.equal(movingAfterInfo.dataUrl, movingBeforeInfo.dataUrl, `the final moving background retains the same rim field at DPR ${dpr}×`);
 
-      const rtlImage = await cssImage(page, '#rtlProbe');
-      const ltrImage = await cssImage(page, '#blackProbe');
-      assert.equal(rtlImage, ltrImage, `RTL must not mirror the screen-fixed light at DPR ${dpr}×`);
+      const rtlInfo = await canvasInfo(page, '#rtlProbe');
+      const ltrInfo = await canvasInfo(page, '#blackProbe');
+      assert.equal(rtlInfo.dataUrl, ltrInfo.dataUrl, `RTL must not mirror the screen-fixed light at DPR ${dpr}×`);
 
       const rotated = await capture(page, '#rotProbe');
       const rotatedOff = 30 * (1 - 1 / Math.sqrt(2)) + 0.5 / Math.sqrt(2);
@@ -348,7 +402,7 @@ async function run() {
       assert.ok(rotatedUpperLeft > 0.34, `screen upper-left highlight follows the rotated shape at DPR ${dpr}×`);
       assert.ok(rotatedUpperRight < 0.18, `screen upper-right is not illuminated by a rotating light at DPR ${dpr}×`);
 
-      const beforeMove = await cssImage(page, '#moveProbe');
+      const beforeMove = await canvasInfo(page, '#moveProbe');
       await page.mouse.move((20 + 10 + 175), (220 + 10 + 30));
       await page.mouse.down();
       await page.evaluate(() => {
@@ -368,30 +422,29 @@ async function run() {
       const duringState = await page.locator('#moveProbe').evaluate(element => {
         const rect = element.getBoundingClientRect();
         const style = getComputedStyle(element);
+        const canvas = element.querySelector(':scope > canvas.qf-specular-rim');
         return { width: rect.width, cssWidth: Number.parseFloat(style.width), active: element.matches(':active'),
-          transform: style.transform, image: style.getPropertyValue('--rim-image').trim() };
+          transform: style.transform, dataUrl: canvas.toDataURL('image/png'), cw: canvas.width, ch: canvas.height };
       });
-      const during = { width: duringState.width };
-      const duringMove = duringState.image;
       assert.ok(duringState.cssWidth < 349 && duringState.cssWidth > 250 && duringState.active && duringState.transform !== 'none',
-        `geometry is sampled during a real active press/resize at DPR ${dpr}×; CSS width ${duringState.cssWidth.toFixed(2)}, visual width ${during.width.toFixed(2)}, active ${duringState.active}`);
-      assert.notEqual(duringMove, beforeMove, `the rim pixel image is regenerated during geometry motion at DPR ${dpr}×`);
+        `geometry is sampled during a real active press/resize at DPR ${dpr}×; CSS width ${duringState.cssWidth.toFixed(2)}, visual width ${duringState.width.toFixed(2)}, active ${duringState.active}`);
+      assert.notEqual(duringState.dataUrl, beforeMove.dataUrl, `the rim canvas is regenerated during geometry motion at DPR ${dpr}×`);
       await page.mouse.up();
       await page.waitForTimeout(280);
       const finalState = await page.locator('#moveProbe').evaluate(element => {
         const rect = element.getBoundingClientRect();
-        return { width: rect.width, image: getComputedStyle(element).getPropertyValue('--rim-image').trim() };
+        const canvas = element.querySelector(':scope > canvas.qf-specular-rim');
+        return { width: rect.width, dataUrl: canvas.toDataURL('image/png'), cw: canvas.width, ch: canvas.height };
       });
-      const afterMove = finalState.image;
       const motionEvents = await page.evaluate(() => window.rimMotionEvents);
-      assert.ok(afterMove !== duringMove,
-        `the rim image follows final geometry at DPR ${dpr}×; width ${during.width.toFixed(2)} → ${finalState.width.toFixed(2)} CSS px; PNG ${pngInfo(beforeMove)} → ${pngInfo(duringMove)} → ${pngInfo(afterMove)}; events ${motionEvents.join(',')}`);
+      assert.ok(finalState.dataUrl !== duringState.dataUrl,
+        `the rim canvas follows final geometry at DPR ${dpr}×; width ${duringState.width.toFixed(2)} → ${finalState.width.toFixed(2)} CSS px; PNG ${pngSummary(beforeMove)} → ${pngSummary({ width: duringState.cw, height: duringState.ch, dataUrl: duringState.dataUrl })} → ${pngSummary({ width: finalState.cw, height: finalState.ch, dataUrl: finalState.dataUrl })}; events ${motionEvents.join(',')}`);
 
-      const beforeScroll = await cssImage(page, '#scrollProbe');
+      const beforeScroll = await canvasInfo(page, '#scrollProbe');
       await page.evaluate(() => window.scrollTo(0, 800));
       await page.waitForTimeout(80);
-      const afterScroll = await cssImage(page, '#scrollProbe');
-      assert.equal(afterScroll, beforeScroll, `scroll preserves the local rim and pixel-stable image at DPR ${dpr}×`);
+      const afterScroll = await canvasInfo(page, '#scrollProbe');
+      assert.equal(afterScroll.dataUrl, beforeScroll.dataUrl, `scroll preserves the local rim and pixel-stable canvas at DPR ${dpr}×`);
       const scrollShot = await capture(page, '#scrollHost');
       const scrollTop = pixel(scrollShot, (10 + 175) * scale, (10 + 0.5) * scale)[0] / 255;
       assertNear(scrollTop, 0.1275, 0.035, `scrolled edge I(n) pixel at DPR ${dpr}×`);
@@ -410,11 +463,11 @@ async function run() {
           throw new Error('Chromium could not emulate prefers-reduced-transparency; the browser pixel gate cannot verify the required OS preference path.');
         }
         await page.waitForFunction(() => matchMedia('(prefers-reduced-transparency: reduce)').matches);
-        await page.waitForFunction(() => getComputedStyle(document.getElementById('blackProbe')).getPropertyValue('--rim-effective').trim() === '0.5');
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('#blackProbe > .qf-specular-rim')).opacity === '0.5');
         const reduced = await page.evaluate(() => ({
           alpha: getComputedStyle(document.getElementById('glassTest')).backgroundColor,
           blur: getComputedStyle(document.getElementById('glassTest')).backdropFilter,
-          rimOpacity: getComputedStyle(document.getElementById('blackProbe'), '::after').opacity,
+          rimOpacity: getComputedStyle(document.querySelector('#blackProbe > .qf-specular-rim')).opacity,
         }));
         const opaqueColor = reduced.alpha.match(/[0-9.]+/g) || [];
         assert.deepEqual(opaqueColor.slice(0, 3).map(Number), [30, 32, 37], 'reduced-transparency glass fill uses the specified opaque RGB');
