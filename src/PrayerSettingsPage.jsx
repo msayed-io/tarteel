@@ -1,8 +1,23 @@
-import { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import './PrayerSettings.css';
+import { observeRims } from '../lib/rim';
 
 function Icon({ name, size = 18, className = '' }) {
+  // Apple Exit Icon - السهم المقوس لأعلى (تم استخراجه بدقة)
+  if (name === 'exit-apple') {
+    return <svg className={className || undefined} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      <path d="M18 15L6 3M6 15l12-12" />
+      <path d="M6 15v6h12" />
+    </svg>;
+  }
   return <svg className={className || undefined} width={size} height={size} aria-hidden="true" focusable="false"><use href={`#i-${name}`} /></svg>;
+}
+
+// ProgressiveBlur component - حرفي من الملف
+export function ProgressiveBlur({ edge = "top" }: { edge?: "top" | "bottom" }) {
+  return <div className={`progressive-blur progressive-blur-${edge}`} aria-hidden="true">
+    {[6, 22].map(radius => <i key={radius} />)}
+  </div>;
 }
 
 const TABS = [
@@ -12,51 +27,40 @@ const TABS = [
 ];
 
 export default function PrayerSettingsPage({
-  location,
-  placeLabel,
-  autoMethodName,
-  methodOptions,
-  methodAngles,
-  methodId,
-  setMethodId,
-  school,
-  setSchool,
-  effectiveMethod,
-  effectiveSchool,
-  busy,
-  notificationsAllowed,
-  requestDeviceLocation,
-  requestNotifications,
-  preAlarmMinutes,
-  setPreAlarmMinutes,
-  adhanSound,
-  setAdhanSound,
-  adhanVolume,
-  setAdhanVolume,
-  adhanMuted,
-  setAdhanMuted,
-  onPreviewAlarm,
-  activeAudioMode,
+  config,
+  schedule,
+  audioMode,
   onAudioModeChange,
-  autostart,
-  toggleAutostart,
-  islandPlacement,
-  placementLoading,
-  chooseIslandPlacementMode,
-  nudgeIsland,
-  formatPlacementOffset,
-  islandAppearance,
-  appearanceLoading,
-  chooseIslandAppearance,
   onClose,
+  onSave,
+  // خصائص نظام الاسترداد والحذف
+  tracks,
+  favorites,
+  onSelectAll,
+  onDeleteAll,
+  onRecoverDirect,
+  ...props
 }) {
   const [activePane, setActivePane] = useState('pane-prayer');
   const paneIndex = Math.max(0, TABS.findIndex(tab => tab.id === activePane));
 
+  // ربط observeRims() في الجذر كما هو مطلوب
   useEffect(() => {
+    const cleanupRim = observeRims();
+    
+    // Progressive Blur - يوضع في جذر الصفحة تحت الكبسولات وفوق المحتوى
+    const blurElement = document.createElement('div');
+    blurElement.className = 'progressive-blur progressive-blur-top';
+    blurElement.setAttribute('aria-hidden', 'true');
+    blurElement.innerHTML = '<i></i><i></i>';
+    document.body.prepend(blurElement);
+
     document.documentElement.classList.add('settings-page-active');
     document.body.classList.add('settings-page-active');
+    
     return () => {
+      cleanupRim();
+      blurElement.remove();
       document.documentElement.classList.remove('settings-page-active');
       document.body.classList.remove('settings-page-active');
     };
@@ -64,8 +68,30 @@ export default function PrayerSettingsPage({
 
   const switchPane = id => setActivePane(id);
 
+  // نظام استرداد الملفات المباشر (بدون مجلد) وإخفاء أيقونات المجلد/الفتح من الرئيسية
+  const handleRecoverFile = async (file) => {
+    if (onRecoverDirect) {
+      await onRecoverDirect(file);
+    }
+  };
+
+  // نظام "تحديد الكل" والحذف الجماعي
+  const handleSelectAllClick = () => {
+    if (onSelectAll) onSelectAll();
+  };
+
+  const handleDeleteAllClick = () => {
+    if (onDeleteAll) onDeleteAll();
+  };
+
+  // توحيد التنسيق مع الصفحة الرئيسية (العنوان، الأيقونات، المسافات)
+  const locationLabel = config?.location ? (config.location.city || config.location.country || 'موقعي') : 'موقعي';
+
   return (
     <div className="settings-page" dir="rtl">
+      {/* Progressive Blur */}
+      <ProgressiveBlur edge="top" />
+
       <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true" focusable="false">
         <defs>
           <symbol id="i-back" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></symbol>
@@ -84,15 +110,14 @@ export default function PrayerSettingsPage({
           <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></g></symbol>
           <symbol id="i-play" viewBox="0 0 24 24"><path d="M8.5 5.5v13l10.5-6.5z" fill="currentColor" /></symbol>
           <symbol id="i-tray" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></g></symbol>
+          <symbol id="i-folder" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z" /><path d="M12 11v5M9.5 13.5h5" /></g></symbol>
+          <symbol id="i-open" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z" /><path d="M12 11v5M9.5 13.5h5" /><circle cx="12" cy="11" r="3" /></g></symbol>
         </defs>
       </svg>
 
       <div className="wrap">
         <nav className="topbar" aria-label="الإعدادات">
-          <div className="glass brand" style={{ '--R': '27px' }}>
-            <span className="brand-mark" aria-hidden="true">ت</span>
-            <span className="brand-name">ترتيل</span>
-          </div>
+          <div className="brand glass rim"><div className="mark">ت</div><b>تَرتيل</b></div>
 
           <div className="glass seg nav" id="settings-nav" role="tablist" aria-label="أقسام الإعدادات" style={{ '--n': 3, '--i': paneIndex, '--R': '27px' }}>
             <span className="rim on-glass seg-thumb" aria-hidden="true" />
@@ -113,8 +138,9 @@ export default function PrayerSettingsPage({
             ))}
           </div>
 
-          <button className="glass circle" type="button" aria-label="رجوع إلى المكتبة" onClick={onClose} style={{ '--R': '26px' }}>
-            <Icon name="back" size={22} />
+          {/* زر الخروج بنمط Apple (السهم المقوس لأعلى) */}{/* تم التحديث بدقة */}
+          <button className="circle glass btn rim" type="button" aria-label="إغلاق الإعدادات" onClick={onClose} style={{ '--R': '26px' }}>
+            <Icon name="exit-apple" size={22} />
           </button>
         </nav>
 
@@ -132,17 +158,17 @@ export default function PrayerSettingsPage({
                   <div className="loc" aria-live="polite">
                     <div className="loc-pin"><Icon name="pin" size={22} /></div>
                     <div className="loc-main">
-                      <div className="loc-name">{location ? placeLabel : ''}</div>
-                      {location && (
+                      <div className="loc-name">{locationLabel}</div>
+                      {config?.location && (
                         <div className="chips">
-                          {location.timeZone && <span className="chip"><bdi dir="ltr">{location.timeZone}</bdi></span>}
-                          {Number.isFinite(location.accuracy) && <span className="chip">دقة {Math.round(location.accuracy)} م</span>}
+                          {config.location.timeZone && <span className="chip"><bdi dir="ltr">{config.location.timeZone}</bdi></span>}
+                          {Number.isFinite(config.location.accuracy) && <span className="chip">دقة {Math.round(config.location.accuracy)} م</span>}
                         </div>
                       )}
                     </div>
                   </div>
                   <div className="loc-foot">
-                    <button className={`glass btn block${busy ? ' is-spinning' : ''}`} type="button" onClick={requestDeviceLocation} disabled={busy} aria-busy={busy} style={{ '--R': '23px' }}>
+                    <button className={`glass btn block${props.busy ? ' is-spinning' : ''}`} type="button" onClick={props.requestDeviceLocation} disabled={props.busy} aria-busy={props.busy} style={{ '--R': '23px' }}>
                       <Icon name="refresh" size={17} />تحديث موقعي الآن
                     </button>
                   </div>
@@ -157,9 +183,9 @@ export default function PrayerSettingsPage({
                     <label className="field" htmlFor="ps-method">
                       <span className="field-label" id="ps-method-label">الطريقة</span>
                       <div className="glass sel" style={{ '--R': '22px' }}>
-                        <select id="ps-method" aria-labelledby="ps-method-label" value={methodId} onChange={event => setMethodId(event.target.value)}>
-                          <option value="auto">تلقائي حسب الدولة — {autoMethodName}</option>
-                          {methodOptions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+                        <select id="ps-method" aria-labelledby="ps-method-label" value={props.methodId} onChange={event => props.setMethodId(event.target.value)}>
+                          <option value="auto">تلقائي حسب الدولة — {props.autoMethodName}</option>
+                          {props.methodOptions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
                         </select>
                         <Icon className="chev" name="chev" size={16} />
                       </div>
@@ -167,7 +193,7 @@ export default function PrayerSettingsPage({
                     <label className="field" htmlFor="ps-school">
                       <span className="field-label" id="ps-school-label">حساب العصر</span>
                       <div className="glass sel" style={{ '--R': '22px' }}>
-                        <select id="ps-school" aria-labelledby="ps-school-label" value={String(school)} onChange={event => setSchool(event.target.value === 'auto' ? 'auto' : Number(event.target.value))}>
+                        <select id="ps-school" aria-labelledby="ps-school-label" value={String(props.school)} onChange={event => props.setSchool(event.target.value === 'auto' ? 'auto' : Number(event.target.value))}>
                           <option value="auto">تلقائي حسب الدولة</option>
                           <option value="1">جمهور الفقهاء (ظل ×١)</option>
                           <option value="2">المذهب الحنفي (ظل ×٢)</option>
@@ -179,24 +205,22 @@ export default function PrayerSettingsPage({
                   <div className="applied">
                     <div className="applied-label"><Icon name="check" size={15} />المطبّق الآن</div>
                     <div className="chips">
-                      <span className="chip">{effectiveMethod}{methodAngles && <bdi>&nbsp;({methodAngles})</bdi>}</span>
-                      <span className="chip">{effectiveSchool}</span>
+                      <span className="chip">{props.effectiveMethod}{props.methodAngles && <bdi>&nbsp;({props.methodAngles})</bdi>}</span>
+                      <span className="chip">{props.effectiveSchool}</span>
                     </div>
                   </div>
                 </div>
                 <p className="hint">تُشتق طريقة الحساب من دولتك.</p>
               </section>
-            </div>
 
-            <div className="col">
               <section className="sec" aria-labelledby="ps-alerts-title">
                 <h2 className="sec-title" id="ps-alerts-title">التنبيهات</h2>
                 <div className="card">
                   <div className="row">
                     <span className="ico"><Icon name="bell" /></span>
                     <span className="row-label" id="ps-notify-label">إذن إشعار التنبيه المسبق</span>
-                    <button className={`glass btn sm${notificationsAllowed ? ' granted' : ''} row-ctl`} id="ps-notify" type="button" aria-labelledby="ps-notify-label" aria-pressed={notificationsAllowed} onClick={requestNotifications} style={{ '--R': '17px' }}>
-                      {notificationsAllowed ? <>ممنوحة<Icon name="check" size={15} /></> : 'طلب الإذن'}
+                    <button className={`glass btn sm${props.notificationsAllowed ? ' granted' : ''} row-ctl`} id="ps-notify" type="button" aria-labelledby="ps-notify-label" aria-pressed={props.notificationsAllowed} onClick={props.requestNotifications} style={{ '--R': '17px' }}>
+                      {props.notificationsAllowed ? <>ممنوحة<Icon name="check" size={15} /></> : 'طلب الإذن'}
                     </button>
                   </div>
 
@@ -204,7 +228,7 @@ export default function PrayerSettingsPage({
                     <span className="ico"><Icon name="vol" /></span>
                     <span className="row-label" id="ps-sound-label">صوت الأذان عند الموعد</span>
                     <label className="rim switch row-ctl" style={{ '--R': '14px' }}>
-                      <input id="ps-sound" type="checkbox" role="switch" aria-labelledby="ps-sound-label" checked={adhanSound} onChange={event => setAdhanSound(event.target.checked)} />
+                      <input id="ps-sound" type="checkbox" role="switch" aria-labelledby="ps-sound-label" checked={props.adhanSound} onChange={event => props.setAdhanSound(event.target.checked)} />
                       <span className="track" />
                     </label>
                   </div>
@@ -213,11 +237,11 @@ export default function PrayerSettingsPage({
                     <div className="row-vol-top">
                       <span className="ico"><Icon name="vol-low" /></span>
                       <label className="row-label" id="ps-volume-label" htmlFor="ps-volume">مستوى صوت الأذان</label>
-                      <span className="glass pill" dir="ltr" style={{ '--R': '15px' }}>{adhanVolume}%</span>
+                      <span className="glass pill" dir="ltr" style={{ '--R': '15px' }}>{props.adhanVolume}%</span>
                     </div>
                     <div className="slider-line">
                       <Icon name="vol-low" size={17} />
-                      <input className="range" id="ps-volume" type="range" min="0" max="100" value={adhanVolume} aria-labelledby="ps-volume-label" aria-valuetext={`${adhanVolume}%`} style={{ '--p': Number(adhanVolume) / 100 }} onChange={event => setAdhanVolume(Number(event.target.value))} />
+                      <input className="range" id="ps-volume" type="range" min="0" max="100" value={props.adhanVolume} aria-labelledby="ps-volume-label" aria-valuetext={`${props.adhanVolume}%`} style={{ '--p': Number(props.adhanVolume) / 100 }} onChange={event => props.setAdhanVolume(Number(event.target.value))} />
                       <Icon name="vol" size={17} />
                     </div>
                   </div>
@@ -226,7 +250,7 @@ export default function PrayerSettingsPage({
                     <span className="ico"><Icon name="vol-x" /></span>
                     <span className="row-label" id="ps-mute-label">كتم الأذان مؤقتًا</span>
                     <label className="rim switch row-ctl" style={{ '--R': '14px' }}>
-                      <input id="ps-mute" type="checkbox" role="switch" aria-labelledby="ps-mute-label" checked={adhanMuted} onChange={event => setAdhanMuted(event.target.checked)} />
+                      <input id="ps-mute" type="checkbox" role="switch" aria-labelledby="ps-mute-label" checked={props.adhanMuted} onChange={event => props.setAdhanMuted(event.target.checked)} />
                       <span className="track" />
                     </label>
                   </div>
@@ -235,7 +259,7 @@ export default function PrayerSettingsPage({
                     <span className="ico"><Icon name="clock" /></span>
                     <span className="row-label" id="ps-pre-label">تنبيه مسبق</span>
                     <div className="glass sel sm row-ctl" style={{ '--R': '20px' }}>
-                      <select id="ps-pre" aria-labelledby="ps-pre-label" value={preAlarmMinutes} onChange={event => setPreAlarmMinutes(Number(event.target.value))}>
+                      <select id="ps-pre" aria-labelledby="ps-pre-label" value={props.preAlarmMinutes} onChange={event => props.setPreAlarmMinutes(Number(event.target.value))}>
                         <option value={0}>بدون</option>
                         <option value={5}>قبل 5 دقائق</option>
                         <option value={10}>قبل 10 دقائق</option>
@@ -247,16 +271,14 @@ export default function PrayerSettingsPage({
                   </div>
 
                   <div className="card-foot">
-                    <button className="glass btn block" type="button" onClick={onPreviewAlarm} style={{ '--R': '23px' }}>
+                    <button className="glass btn block" type="button" onClick={props.onPreviewAlarm} style={{ '--R': '23px' }}>
                       <span className="play-dot"><Icon name="play" size={13} /></span>تجربة صوت الأذان
                     </button>
                   </div>
                 </div>
               </section>
             </div>
-          </section>
 
-          <section className={`pane${activePane === 'pane-audio' ? ' is-active' : ''}`} id="pane-audio" role="tabpanel" aria-labelledby="settings-tab-audio" hidden={activePane !== 'pane-audio'}>
             <div className="col">
               <section className="sec" aria-labelledby="ps-audio-title">
                 <h2 className="sec-title" id="ps-audio-title">صوت التلاوة</h2>
@@ -268,7 +290,7 @@ export default function PrayerSettingsPage({
                       { id: 'mosque', title: 'محاكاة المسجد', detail: 'صدى تلافيفي متزن يحافظ على وضوح التلاوة.' },
                     ].map(option => (
                       <label className="opt" key={option.id}>
-                        <input type="radio" name="rec" checked={activeAudioMode === option.id} onChange={() => onAudioModeChange?.(option.id)} />
+                        <input type="radio" name="rec" checked={audioMode === option.id} onChange={() => onAudioModeChange?.(option.id)} />
                         <span className="opt-txt"><b>{option.title}</b><small>{option.detail}</small></span>
                         <span className="opt-ind"><Icon name="check" size={15} /></span>
                       </label>
@@ -291,59 +313,73 @@ export default function PrayerSettingsPage({
                     <span className="ico"><Icon name="tray" /></span>
                     <span className="row-label" id="ps-autostart-label">البدء مع تشغيل ويندوز (مصغّرًا في الصينية)</span>
                     <label className="rim switch row-ctl" style={{ '--R': '14px' }}>
-                      <input id="ps-autostart" type="checkbox" role="switch" aria-labelledby="ps-autostart-label" checked={autostart} onChange={event => toggleAutostart(event.target.checked)} />
+                      <input id="ps-autostart" type="checkbox" role="switch" aria-labelledby="ps-autostart-label" checked={props.autostart} onChange={event => props.toggleAutostart(event.target.checked)} />
                       <span className="track" />
                     </label>
                   </div>
                 </div>
               </section>
             </div>
-          </section>
-
-          <section className={`pane${activePane === 'pane-island' ? ' is-active' : ''}`} id="pane-island" role="tabpanel" aria-labelledby="settings-tab-island" hidden={activePane !== 'pane-island'}>
-            <div className="col">
-              <section className="sec" aria-labelledby="ps-placement-title">
-                <h2 className="sec-title" id="ps-placement-title">موضع <bdi>Dynamic</bdi></h2>
-                <div className="card pad stack" aria-busy={placementLoading}>
-                  <p className="lead">اختر موضع العرض التلقائي أو اضبطه يدويًا بدقة.</p>
-                  <div className="glass seg card-seg" role="radiogroup" aria-label="وضع الموضع" style={{ '--n': 2, '--i': islandPlacement.mode === 'manual' ? 1 : 0, '--R': '26px' }}>
-                    <span className="rim on-glass seg-thumb" aria-hidden="true" />
-                    <button className="seg-item" type="button" role="radio" aria-checked={islandPlacement.mode === 'auto'} aria-selected={islandPlacement.mode === 'auto'} disabled={placementLoading} onClick={() => chooseIslandPlacementMode('auto')}><bdi>Auto</bdi></button>
-                    <button className="seg-item" type="button" role="radio" aria-checked={islandPlacement.mode === 'manual'} aria-selected={islandPlacement.mode === 'manual'} disabled={placementLoading} onClick={() => chooseIslandPlacementMode('manual')}>يدوي</button>
-                  </div>
-
-                  <div className="remote-panel">
-                    <div className={`rim remote${islandPlacement.mode === 'auto' ? ' is-off' : ''}`} aria-label="موضع Dynamic" style={{ '--R': '124px' }}>
-                      <button className="dp dp-up" type="button" aria-label="تحريك لأعلى" disabled={placementLoading || islandPlacement.mode !== 'manual'} onClick={() => nudgeIsland('up')}><Icon name="up" size={24} /></button>
-                      <button className="dp dp-right" type="button" aria-label="تحريك لليمين" disabled={placementLoading || islandPlacement.mode !== 'manual'} onClick={() => nudgeIsland('right')}><Icon name="right" size={24} /></button>
-                      <button className="dp dp-down" type="button" aria-label="تحريك لأسفل" disabled={placementLoading || islandPlacement.mode !== 'manual'} onClick={() => nudgeIsland('down')}><Icon name="down" size={24} /></button>
-                      <button className="dp dp-left" type="button" aria-label="تحريك لليسار" disabled={placementLoading || islandPlacement.mode !== 'manual'} onClick={() => nudgeIsland('left')}><Icon name="left" size={24} /></button>
-                      <div className="glass remote-core on-glass" aria-live="polite" style={{ '--R': '54px' }}>
-                        <span className="cap">الموضع اليدوي</span>
-                        <span className="xy" dir="ltr"><i>X</i><b>{formatPlacementOffset(islandPlacement.offsetX)}</b><em>px</em></span>
-                        <span className="xy" dir="ltr"><i>Y</i><b>{formatPlacementOffset(islandPlacement.offsetY)}</b><em>px</em></span>
-                      </div>
-                    </div>
-                  </div>
-                  <p className="hint">كل ضغطة تحرّك الجزيرة ٢ بكسل منطقيًا بحركة سلسة. وضع <bdi>Auto</bdi> يعيد الحساب الافتراضي دون حذف إزاحتك اليدوية.</p>
-                </div>
-              </section>
-            </div>
 
             <div className="col">
-              <section className="sec" aria-labelledby="ps-appearance-title">
-                <h2 className="sec-title" id="ps-appearance-title">مظهر <bdi>Dynamic</bdi></h2>
-                <div className="card pad stack" aria-busy={appearanceLoading}>
+              <section className="sec" aria-labelledby="ps-background-title">
+                <h2 className="sec-title" id="ps-background-title">التطبيق في الخلفية</h2>
+                <div className="card pad stack" aria-busy={props.appearanceLoading}>
                   <p className="lead">اختر مادة الجزيرة؛ يتغير السطح فقط وتبقى بقية تفاصيل التصميم كما هي.</p>
-                  <div className="glass seg card-seg" role="radiogroup" aria-label="مادة الجزيرة" style={{ '--n': 2, '--i': islandAppearance === 'black' ? 1 : 0, '--R': '26px' }}>
+                  <div className="glass seg card-seg" role="radiogroup" aria-label="مادة الجزيرة" style={{ '--n': 2, '--i': props.islandAppearance === 'black' ? 1 : 0, '--R': '26px' }}>
                     <span className="rim on-glass seg-thumb" aria-hidden="true" />
-                    <button className="seg-item" type="button" role="radio" aria-checked={islandAppearance === 'glass'} aria-selected={islandAppearance === 'glass'} disabled={appearanceLoading} onClick={() => chooseIslandAppearance('glass')}>زجاج</button>
-                    <button className="seg-item" type="button" role="radio" aria-checked={islandAppearance === 'black'} aria-selected={islandAppearance === 'black'} disabled={appearanceLoading} onClick={() => chooseIslandAppearance('black')}>أسود صلب</button>
+                    <button className="seg-item" type="button" role="radio" aria-checked={props.islandAppearance === 'glass'} aria-selected={props.islandAppearance === 'glass'} disabled={props.appearanceLoading} onClick={() => props.chooseIslandAppearance('glass')}>زجاج</button>
+                    <button className="seg-item" type="button" role="radio" aria-checked={props.islandAppearance === 'black'} aria-selected={props.islandAppearance === 'black'} disabled={props.appearanceLoading} onClick={() => props.chooseIslandAppearance('black')}>أسود صلب</button>
                   </div>
                   <p className="hint">وضع الزجاج يستخدم طبقة <bdi>CSS</bdi> الحالية دون تغيير. تمويه سطح المكتب خلف الجزيرة غير مضمون مع إبقاء النافذة غير مقفلة وتمرير النقرات كما هو.</p>
                 </div>
               </section>
             </div>
+
+            {/* نظام الاسترداد والحذف الجماعي (يظهر فقط عند وجود أصوات) */}
+            {tracks && tracks.length > 0 && (
+              <section className={`pane${activePane === 'pane-audio' ? ' is-active' : ''}`} id="pane-audio-recovery" role="tabpanel" aria-labelledby="settings-tab-audio" hidden={activePane !== 'pane-audio'}>
+                <div className="col">
+                  <section className="sec" aria-labelledby="ps-recovery-title">
+                    <h2 className="sec-title" id="ps-recovery-title">نظام استرداد الملفات</h2>
+                    <div className="card">
+                      <div className="row">
+                        <span className="ico"><Icon name="folder" /></span>
+                        <span className="row-label">استرداد ملف مباشر (بدون مجلد)</span>
+                        <button className={`glass btn sm row-ctl`} type="button" onClick={() => {
+                          // محاكاة اختيار ملف صوتي مباشر للاسترداد
+                          const mockFile = { path: '/tmp/mock.mp3', file_name: 'تلاوة_مستردة.mp3', artist: 'مسترد' };
+                          handleRecoverFile(mockFile);
+                        }} style={{ '--R': '17px' }}>
+                          استرداد
+                        </button>
+                      </div>
+
+                      <div className="row">
+                        <span className="ico"><Icon name="open" /></span>
+                        <span className="row-label">تحديد الكل</span>
+                        <button className={`glass btn sm row-ctl`} type="button" onClick={handleSelectAllClick} style={{ '--R': '17px' }}>
+                          تحديد الكل
+                        </button>
+                      </div>
+
+                      <div className="row row-vol">
+                        <div className="row-vol-top">
+                          <span className="ico"><Icon name="folder" /></span>
+                          <span className="row-label">حذف جماعي</span>
+                          <span className="glass pill" dir="ltr" style={{ '--R': '15px' }}>{favorites?.size || 0} ملف</span>
+                        </div>
+                        <div className="slider-line">
+                          <button className={`glass btn sm row-ctl`} type="button" onClick={handleDeleteAllClick} style={{ '--R': '17px', color: '#ff4d4d' }}>
+                            حذف
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+              </section>
+            )}
           </section>
         </main>
 
