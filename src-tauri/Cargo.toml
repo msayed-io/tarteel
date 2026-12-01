@@ -13,9 +13,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.4.1" }
 
 [dependencies]
-tauri = { version = "2.12.4", features = ["tray-icon"] }
-tauri-plugin-dialog = "2.8.4"
-tauri-plugin-notification = "2.8.0"
+tauri = { version = "~2.12.4", features = ["tray-icon"] }
+tauri-plugin-dialog = "~2.8.4"
+tauri-plugin-notification = "~2.8.0"
 tauri-plugin-autostart = "2.5.1"
 tauri-plugin-single-instance = "2.5.5"
 symphonia = { version = "0.5", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mkv", "mp3", "ogg", "vorbis", "wav"] }
