@@ -14,8 +14,8 @@ import { observeRims } from './lib/rim.js';
 import { applyRimIntensity, readRimIntensity } from './lib/rim-preference.js';
 import './styles.css';
 
-// ProgressiveBlur component - حرفي من الملف
-export function ProgressiveBlur({ edge = "top" }: { edge?: "top" | "bottom" }) {
+// ProgressiveBlur component - حرفي من الملف (JavaScript)
+function ProgressiveBlur({ edge = "top" }) {
   return <div className={`progressive-blur progressive-blur-${edge}`} aria-hidden="true">
     {[6, 22].map(radius => <i key={radius} />)}
   </div>;
@@ -1053,7 +1053,7 @@ function App() {
     <footer className="player glass big">
       <div className="pr">
         <div className="now">
-          {active ? <div className="cover">{active.cover ? <img src={active.cover} alt="" /> : active.file_name.slice(0, 1)}</div> : <div className="cover">ت</div>}
+          {active ? <div className="cover">{active.cover ? <img src={active.cover} alt="" /> : on && playing ? <span className="eq"><i/><i/><i/></span> : active.file_name.slice(0, 1)}</div> : <div className="cover">ت</div>}
           <div className="meta"><b title={active?.file_name || ''}>{active?.title || active?.file_name || ''}</b><span>{active?.artist || ''}</span></div>
         </div>
         <div className="ctl">
