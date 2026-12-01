@@ -94,7 +94,7 @@ jobs:
       - run: npm run test:rim-browser
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          toolchain: 1.90.0-x86_64-pc-windows-msvc
+          toolchain: stable-x86_64-pc-windows-msvc
       - name: Apply the selected patch version before Windows tests and build
         shell: pwsh
         env:
