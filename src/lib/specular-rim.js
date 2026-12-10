@@ -545,17 +545,19 @@ function renderElement(element) {
 /** Install shape-aware shader rims on explicitly selected small controls only. */
 export function installSpecularRim(root = document) {
   const elements = new Set();
-  const intensityObservers = new Map();
   const animated = new Set();
   let frame = 0;
   const refresh = element => renderElement(element);
   const refreshAll = () => elements.forEach(refresh);
   const observer = new ResizeObserver(entries => entries.forEach(entry => refresh(entry.target)));
+  const intensityObserver = new MutationObserver(records => {
+    const changed = new Set(records.map(record => record.target).filter(element => elements.has(element)));
+    changed.forEach(refresh);
+  });
   const unregisterElement = element => {
     if (!elements.delete(element)) return;
     observer.unobserve(element);
-    intensityObservers.get(element)?.disconnect();
-    intensityObservers.delete(element);
+    intensityObserver.unobserve(element);
     animated.delete(element);
     renderCache.delete(element);
   };
@@ -563,8 +565,6 @@ export function installSpecularRim(root = document) {
     if (!(element instanceof Element) || !element.matches('.rim') || elements.has(element)) return;
     elements.add(element);
     observer.observe(element);
-    const intensityObserver = new MutationObserver(() => refresh(element));
-    intensityObservers.set(element, intensityObserver);
     intensityObserver.observe(element, { attributes: true, attributeFilter: ['class', 'style'] });
     refresh(element);
   };
@@ -659,8 +659,7 @@ export function installSpecularRim(root = document) {
 
   return () => {
     observer.disconnect();
-    intensityObservers.forEach(intensityObserver => intensityObserver.disconnect());
-    intensityObservers.clear();
+    intensityObserver.disconnect();
     treeObserver.disconnect();
     animated.clear();
     elements.clear();

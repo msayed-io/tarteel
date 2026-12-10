@@ -15,7 +15,6 @@ use walkdir::WalkDir;
 
 mod alarm;
 mod task_scheduler;
-mod playback_power;
 use audio::AudioEngine;
 mod audio;
 mod spatial_audio;
@@ -361,44 +360,34 @@ fn deliver_alarm(app: &tauri::AppHandle, event: alarm::AlarmEvent) {
 
 /// حلقة الإطلاق: تفحص كل 250ms. عند استئناف الجهاز من النوم لا تُطلق أحداثًا
 /// متأخرة، بل تُسجّلها كمُطلقة (انظر alarm::tick).
-fn start_alarm_loop(
-  app: tauri::AppHandle,
-  state: alarm::SharedAlarm,
-  path: PathBuf,
-  engine: AudioEngine,
-  recitation_engine: SpatialAudioEngine,
-) {
-  let spawned = thread::Builder::new().name("tarteel-alarm".into()).spawn(move || {
-    let mut playback_power = playback_power::PlaybackPowerGuard::default();
-    loop {
-      thread::sleep(Duration::from_millis(250));
-      playback_power.sync(recitation_engine.state().playing);
-      let tick_result = {
-        let Ok(mut guard) = state.lock() else { continue };
-        let result = alarm::tick(&mut guard, now_ms());
-        if result.changed {
-          if let Err(error) = alarm::write_state(&path, &guard) {
-            eprintln!("Tarteel alarm persistence failed: {error}");
-          }
-        }
-        result
-      };
-      for event in tick_result.skipped {
-        /* فات وقته: يُسجَّل بلا صوت حتى لا يُزعج المستخدم بعد ساعات. */
-        eprintln!("Tarteel alarm skipped (too late): {}", event.id);
-      }
-      for event in tick_result.due { deliver_alarm(&app, event); }
-      if let Some(id) = engine.take_completed_playback() {
-        if let Err(error) = app.emit("adhan-playback-state", serde_json::json!({
-          "playing": false, "ended": true, "id": id
-        })) {
-          eprintln!("Tarteel adhan completion event delivery failed: {error}");
+fn start_alarm_loop(app: tauri::AppHandle, state: alarm::SharedAlarm, path: PathBuf, engine: AudioEngine) {
+  let spawned = thread::Builder::new().name("tarteel-alarm".into()).spawn(move || loop {
+    thread::sleep(Duration::from_millis(250));
+    let tick_result = {
+      let Ok(mut guard) = state.lock() else { continue };
+      let result = alarm::tick(&mut guard, now_ms());
+      if result.changed {
+        if let Err(error) = alarm::write_state(&path, &guard) {
+          eprintln!("Tarteel alarm persistence failed: {error}");
         }
       }
-      if tick_result.sleep_due {
-        if let Err(error) = app.emit("sleep-deadline", ()) {
-          eprintln!("Tarteel sleep timer event delivery failed: {error}");
-        }
+      result
+    };
+    for event in tick_result.skipped {
+      /* فات وقته: يُسجَّل بلا صوت حتى لا يُزعج المستخدم بعد ساعات. */
+      eprintln!("Tarteel alarm skipped (too late): {}", event.id);
+    }
+    for event in tick_result.due { deliver_alarm(&app, event); }
+    if let Some(id) = engine.take_completed_playback() {
+      if let Err(error) = app.emit("adhan-playback-state", serde_json::json!({
+        "playing": false, "ended": true, "id": id
+      })) {
+        eprintln!("Tarteel adhan completion event delivery failed: {error}");
+      }
+    }
+    if tick_result.sleep_due {
+      if let Err(error) = app.emit("sleep-deadline", ()) {
+        eprintln!("Tarteel sleep timer event delivery failed: {error}");
       }
     }
   });
@@ -1173,8 +1162,7 @@ pub fn run() {
       let alarm_state = Arc::new(Mutex::new(alarm::read_state(&alarm_path)));
       app.manage(AlarmHandle { state: alarm_state.clone(), path: alarm_path.clone() });
       process_pending_scheduled_tasks(app.handle());
-      let recitation_engine = app.state::<SpatialAudioEngine>().inner().clone();
-      start_alarm_loop(app.handle().clone(), alarm_state, alarm_path, audio_engine, recitation_engine);
+      start_alarm_loop(app.handle().clone(), alarm_state, alarm_path, audio_engine);
 
       /* الصينية: تُبنى قبل إظهار النوافذ حتى يبقى التطبيق قابلًا للوصول
          بعد الإخفاء. */

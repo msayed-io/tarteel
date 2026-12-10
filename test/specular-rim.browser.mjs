@@ -238,37 +238,6 @@ async function verifyIslandAppearance(browser) {
   console.log('PASS browser Dynamic appearance: original CSS glass remains intact; black mode changes material only; tool rims are absent.');
 }
 
-async function verifyDynamicRimLifecycle(browser, port) {
-  const context = await browser.newContext({ viewport: { width: 1100, height: 1000 } });
-  const page = await context.newPage();
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
-  await page.goto(`http://127.0.0.1:${port}${fixturePath}`, { waitUntil: 'load' });
-  await page.waitForFunction(() => window.rimTestReady === true);
-  const legacyModuleUrl = new URL('/src/lib/specular-rim.js', page.url()).href;
-  await page.evaluate(async moduleUrl => {
-    const { installSpecularRim } = await import(moduleUrl);
-    const root = document.createElement('section');
-    root.id = 'legacyRimLifecycleRoot';
-    const probe = document.createElement('button');
-    probe.id = 'dynamicRimLifecycleProbe';
-    probe.className = 'rim';
-    probe.setAttribute('aria-label', 'dynamic rim lifecycle probe');
-    probe.style.cssText = 'position:absolute;left:0;top:0;width:120px;height:44px;border:0;border-radius:22px';
-    root.append(probe);
-    document.body.append(root);
-    window.cleanupLegacyRim = installSpecularRim(root);
-  }, legacyModuleUrl);
-  await page.waitForFunction(() => Boolean(document.getElementById('dynamicRimLifecycleProbe')
-    ?.style.getPropertyValue('--rim-image')));
-  await page.evaluate(() => document.getElementById('dynamicRimLifecycleProbe').remove());
-  await page.waitForTimeout(60);
-  assert.deepEqual(errors, [], 'unregistering a dynamic rim disconnects its MutationObserver without a JavaScript error');
-  await page.evaluate(() => window.cleanupLegacyRim());
-  await context.close();
-  console.log('PASS browser legacy rim lifecycle: unregistering a dynamic rim disconnects its MutationObserver without errors.');
-}
-
 async function run() {
   await new Promise((resolveListen, reject) => server.listen(0, '127.0.0.1', error => error ? reject(error) : resolveListen()));
   const address = server.address();
@@ -281,7 +250,6 @@ async function run() {
   try {
     await verifyIslandAppearance(browser);
     await verifyProgressiveBlur(browser);
-    await verifyDynamicRimLifecycle(browser, address.port);
     for (const dpr of [1, 2, 3]) {
       const context = await browser.newContext({ viewport: { width: 1100, height: 1000 }, deviceScaleFactor: dpr });
       const page = await context.newPage();

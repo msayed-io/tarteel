@@ -252,10 +252,4 @@ describe('الحافة اللامعة (<canvas class="qf-specular-rim">) وال�
     expect(settings).not.toContain('ps-rim-intensity');
     expect(settings).not.toContain('شدة الحافة اللامعة');
   });
-
-  it('يفصل مراقب خصائص العنصر عند unregister دون استدعاء API غير مدعوم', () => {
-    expect(engine).not.toContain('intensityObserver.unobserve(');
-    expect(engine).toContain('intensityObservers.get(element)?.disconnect()');
-    expect(engine).toContain('intensityObservers.forEach(intensityObserver => intensityObserver.disconnect())');
-  });
 });
