@@ -14,6 +14,7 @@ import { applyRimIntensity, readRimIntensity } from './lib/rim-preference.js';
 import { ProgressiveBlur } from './components/ProgressiveBlur.jsx';
 import { acquireLibraryOperation, activeTrackAfterRefresh, isClipboardPasteShortcut, releaseLibraryOperation, remapFavoritesByPath } from './lib/clipboard-import.js';
 import './styles.css';
+import './search-bar.css';
 
 const DIG = '٠١٢٣٤٥٦٧٨٩';
 const ar = n => String(n).replace(/\d/g, d => DIG[d]);
@@ -80,8 +81,8 @@ const readPendingAdhan = () => {
 };
 const icons = {
   search: <><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></>,
+  close: <path d="m18 6-12 12M6 6l12 12"/>,
   folder: <><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/><path d="M12 11v5M9.5 13.5h5"/></>,
-  paste: <><rect x="6" y="5" width="12" height="16" rx="2"/><path d="M9 5.5V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1.5M9 11h6M9 15h6"/></>,
   sliders: <><path d="M4 8h8M18 8h2M4 16h2M12 16h8"/><circle cx="15" cy="8" r="2.5"/><circle cx="9" cy="16" r="2.5"/></>,
   heart: <path d="M12 20s-7.5-4.6-7.5-10a4.3 4.3 0 0 1 7.5-2.8A4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10Z"/>,
   volume: <><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4Z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></>
@@ -113,6 +114,7 @@ function App() {
   const favoritesRef = useRef(favorites);
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [current, setCurrent] = useState(null);
   const [playing, setPlaying] = useState(false);
   const [pos, setPos] = useState(0);
@@ -137,6 +139,8 @@ function App() {
   const nextRef = useRef(() => {});
   const tracksRef = useRef(tracks);
   const pasteAudioHandlerRef = useRef(() => {});
+  const searchInputRef = useRef(null);
+  const searchToggleRef = useRef(null);
   const libraryOperationBusyRef = useRef(false);
   const visibleRef = useRef([]);
   const controlsRef = useRef({});
@@ -555,6 +559,11 @@ function App() {
     const key = event => {
       const target = event.target;
       const editingText = target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [contenteditable="true"]'));
+      if (event.key === 'Escape' && searchOpen) {
+        event.preventDefault();
+        closeSearch();
+        return;
+      }
       if (isClipboardPasteShortcut(event, Boolean(editingText))) {
         event.preventDefault();
         pasteAudioHandlerRef.current();
@@ -567,6 +576,17 @@ function App() {
     addEventListener('keydown', key);
     return () => removeEventListener('keydown', key);
   });
+
+  useEffect(() => {
+    if (!searchOpen) return undefined;
+    const frame = requestAnimationFrame(() => searchInputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [searchOpen]);
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    requestAnimationFrame(() => searchToggleRef.current?.focus());
+  };
 
   const visible = useMemo(() => {
     const q = norm(query);
@@ -1007,10 +1027,19 @@ function App() {
 
   return <>
     <ProgressiveBlur edge="top" />
-    <header className="bar">
+    <header className={`bar${searchOpen ? ' search-open' : ''}`}>
       <div className="brand glass rim"><div className="mark">ت</div><b>تَرتيل</b></div>
       <div className="tabs glass rim" role="group" aria-label="التصفية"><button className="rim" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>المكتبة</button><button className="rim" aria-pressed={filter === 'fav'} onClick={() => setFilter('fav')}>المفضلة</button></div>
-      <div className="tools"><label className="search glass rim"><Icon name="search"/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="ابحث عن سورة أو قارئ" aria-label="بحث"/></label><button className="circle glass btn rim" aria-label="لصق ملف صوتي من الحافظة" title="لصق ملف صوتي من الحافظة (Ctrl+V)" disabled={busy} onClick={pasteAudioFiles}><Icon name="paste"/></button><button className="circle glass btn rim" aria-label="اختيار مجلد الصوت" title="اختيار مجلد التلاوات" disabled={busy} onClick={selectFolder}><Icon name="folder"/></button><button className="circle glass btn rim" aria-label="إعدادات الصلاة والموقع" onClick={() => setPrayerSettingsOpen(true)}><Icon name="sliders"/></button></div>
+      <div className="tools">
+        <button ref={searchToggleRef} className="circle glass btn rim search-toggle" type="button" aria-label="فتح البحث" aria-expanded={searchOpen} aria-controls="library-search" onClick={() => setSearchOpen(true)}><Icon name="search"/></button>
+        <label id="library-search" className="search glass rim" aria-hidden={!searchOpen}>
+          <Icon name="search"/>
+          <input ref={searchInputRef} value={query} onChange={event => setQuery(event.target.value)} placeholder="ابحث عن سورة أو قارئ" aria-label="بحث" tabIndex={searchOpen ? 0 : -1}/>
+          <button className="search-close" type="button" aria-label="إغلاق البحث" tabIndex={searchOpen ? 0 : -1} onClick={closeSearch}><Icon name="close"/></button>
+        </label>
+        <button className="circle glass btn rim" aria-label="اختيار مجلد الصوت" title="اختيار مجلد التلاوات" disabled={busy} onClick={selectFolder}><Icon name="folder"/></button>
+        <button className="circle glass btn rim" aria-label="إعدادات الصلاة والموقع" onClick={() => setPrayerSettingsOpen(true)}><Icon name="sliders"/></button>
+      </div>
     </header>
     <main>
       <h1>{filter === 'all' ? 'المكتبة' : 'المفضلة'}</h1><p className="sub">{count(visible.length)}</p>

@@ -120,6 +120,115 @@ function pngSummary(info) {
   return `${info.width}x${info.height}/${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}`;
 }
 
+async function verifySearchBar(browser) {
+  const baseCss = await readFile(resolve(root, 'src/styles.css'), 'utf8');
+  const searchCss = await readFile(resolve(root, 'src/search-bar.css'), 'utf8');
+  const html = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>${baseCss}\n${searchCss}</style></head>
+    <body><header class="bar">
+      <div class="brand glass rim"><div class="mark">ت</div><b>تَرتيل</b></div>
+      <div class="tabs glass rim"><button>المكتبة</button><button>المفضلة</button></div>
+      <div class="tools">
+        <button class="circle glass btn rim search-toggle" type="button" aria-label="فتح البحث" aria-expanded="false"><svg class="i"></svg></button>
+        <label id="library-search" class="search glass rim" aria-hidden="true"><svg class="i"></svg><input aria-label="بحث" tabindex="-1"><button class="search-close" type="button" aria-label="إغلاق البحث" tabindex="-1"><svg class="i"></svg></button></label>
+        <button class="circle glass btn rim folder">مجلد</button><button class="circle glass btn rim settings">إعدادات</button>
+      </div>
+    </header><main style="min-height:1800px"></main>
+    <script>
+      const bar = document.querySelector('.bar');
+      const toggle = document.querySelector('.search-toggle');
+      const search = document.querySelector('#library-search');
+      const input = search.querySelector('input');
+      const close = search.querySelector('.search-close');
+      const setOpen = open => {
+        bar.classList.toggle('search-open', open);
+        toggle.setAttribute('aria-expanded', String(open));
+        search.setAttribute('aria-hidden', String(!open));
+        input.tabIndex = close.tabIndex = open ? 0 : -1;
+        requestAnimationFrame(() => (open ? input : toggle).focus());
+      };
+      toggle.addEventListener('click', () => setOpen(true));
+      close.addEventListener('click', () => setOpen(false));
+      bar.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && bar.classList.contains('search-open')) {
+          event.preventDefault();
+          setOpen(false);
+        }
+      });
+    </script></body></html>`;
+  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+  const page = await context.newPage();
+  await page.setContent(html, { waitUntil: 'load' });
+  const closed = await page.locator('#library-search').evaluate(element => ({
+    width: element.getBoundingClientRect().width,
+    visibility: getComputedStyle(element).visibility,
+    toggleVisibility: getComputedStyle(document.querySelector('.search-toggle')).visibility,
+  }));
+  assert.equal(closed.width, 0, 'collapsed search does not reserve toolbar width');
+  assert.equal(closed.visibility, 'hidden');
+  assert.equal(closed.toggleVisibility, 'visible');
+
+  await page.locator('.search-toggle').click();
+  await page.waitForTimeout(520);
+  const expanded = await page.evaluate(() => {
+    const search = document.querySelector('#library-search');
+    const tools = document.querySelector('.tools');
+    return {
+      searchWidth: search.getBoundingClientRect().width,
+      toolsWidth: tools.getBoundingClientRect().width,
+      visibility: getComputedStyle(search).visibility,
+      brandVisibility: getComputedStyle(document.querySelector('.brand')).visibility,
+      tabsVisibility: getComputedStyle(document.querySelector('.tabs')).visibility,
+      folderVisibility: getComputedStyle(document.querySelector('.folder')).visibility,
+      inputFocused: document.activeElement === search.querySelector('input'),
+      closeTabIndex: search.querySelector('.search-close').tabIndex,
+    };
+  });
+  assert.equal(expanded.visibility, 'visible');
+  assert.ok(expanded.searchWidth >= expanded.toolsWidth - 2, `search expands across the toolbar: ${expanded.searchWidth}/${expanded.toolsWidth}`);
+  assert.equal(expanded.brandVisibility, 'hidden');
+  assert.equal(expanded.tabsVisibility, 'hidden');
+  assert.equal(expanded.folderVisibility, 'hidden');
+  assert.equal(expanded.inputFocused, true, 'opening focuses the search field');
+  assert.equal(expanded.closeTabIndex, 0, 'the close control becomes keyboard accessible');
+
+  await page.locator('.search-close').click();
+  await page.waitForTimeout(520);
+  const closedAgain = await page.evaluate(() => ({
+    width: document.querySelector('#library-search').getBoundingClientRect().width,
+    visibility: getComputedStyle(document.querySelector('#library-search')).visibility,
+    brandVisibility: getComputedStyle(document.querySelector('.brand')).visibility,
+    toggleFocused: document.activeElement === document.querySelector('.search-toggle'),
+  }));
+  assert.equal(closedAgain.width, 0);
+  assert.equal(closedAgain.visibility, 'hidden');
+  assert.equal(closedAgain.brandVisibility, 'visible');
+  assert.equal(closedAgain.toggleFocused, true, 'closing returns keyboard focus to the search icon');
+
+  await page.locator('.search-toggle').click();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(520);
+  assert.equal(await page.locator('.bar').getAttribute('class'), 'bar', 'Escape closes the expanded search');
+
+  await page.evaluate(() => window.scrollTo(0, 500));
+  await page.waitForFunction(() => window.scrollY >= 400);
+  const scrolling = await page.evaluate(() => ({
+    scrollY: window.scrollY,
+    scrollbarWidth: getComputedStyle(document.documentElement).scrollbarWidth,
+    webkitScrollbarDisplay: getComputedStyle(document.documentElement, '::-webkit-scrollbar').display,
+  }));
+  assert.ok(scrolling.scrollY >= 400, 'the page continues to scroll when the scrollbar is hidden');
+  assert.equal(scrolling.scrollbarWidth, 'none');
+  assert.equal(scrolling.webkitScrollbarDisplay, 'none');
+
+  await page.setViewportSize({ width: 780, height: 800 });
+  await page.locator('.search-toggle').click();
+  await page.waitForTimeout(520);
+  assert.equal(await page.locator('#library-search').evaluate(element => getComputedStyle(element).display), 'flex',
+    'the expanded search remains available at the compact toolbar breakpoint');
+  await context.close();
+  console.log('PASS browser search: smooth full-width expand/collapse, focus and Escape handling, hidden scrollbar with working scroll, and compact viewport.');
+}
+
 async function verifyProgressiveBlur(browser) {
   const css = await readFile(resolve(root, 'src/styles.css'), 'utf8');
   const html = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>${css}</style></head>
@@ -248,6 +357,7 @@ async function run() {
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
   try {
+    await verifySearchBar(browser);
     await verifyIslandAppearance(browser);
     await verifyProgressiveBlur(browser);
     for (const dpr of [1, 2, 3]) {

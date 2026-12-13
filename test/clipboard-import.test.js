@@ -26,10 +26,10 @@ describe('clipboard audio import', () => {
     expect(isClipboardPasteShortcut(keyEvent(), true)).toBe(false);
   });
 
-  it('offers an explicit paste control and routes the global shortcut through the tested helper', async () => {
+  it('keeps audio import on the keyboard shortcut and removes the paste button', async () => {
     const app = await read('src/main.jsx');
-    expect(app).toContain('aria-label="لصق ملف صوتي من الحافظة"');
-    expect(app).toContain('title="لصق ملف صوتي من الحافظة (Ctrl+V)"');
+    expect(app).not.toContain('aria-label="لصق ملف صوتي من الحافظة"');
+    expect(app).not.toContain('title="لصق ملف صوتي من الحافظة (Ctrl+V)"');
     expect(app).toContain('isClipboardPasteShortcut(event, Boolean(editingText))');
     expect(app).toContain('[contenteditable="true"]');
     expect(app).toContain('pasteAudioHandlerRef.current();');
@@ -37,6 +37,23 @@ describe('clipboard audio import', () => {
     const smoke = await read('scripts/windows-island-smoke.ps1');
     expect(smoke).toContain('اختر مجلد الصوت لبدء مكتبتك');
     expect(smoke).toContain('اختر مجلد التلاوات أو الصق ملفًا صوتيًا (Ctrl+V)');
+  });
+
+  it('opens a full-width animated search with a close control and hides scrollbars without disabling scrolling', async () => {
+    const app = await read('src/main.jsx');
+    const css = await read('src/search-bar.css');
+    expect(app).toContain("const [searchOpen, setSearchOpen] = useState(false)");
+    expect(app).toContain('aria-label="فتح البحث"');
+    expect(app).toContain('aria-label="إغلاق البحث"');
+    expect(app).toContain('aria-expanded={searchOpen}');
+    expect(app).toContain("event.key === 'Escape' && searchOpen");
+    expect(css).toContain('.bar.search-open .tools');
+    expect(css).toContain('grid-column: 1 / -1');
+    expect(css).toContain('.bar.search-open .search');
+    expect(css).toContain('flex-grow 460ms');
+    expect(css).toContain('scrollbar-width: none');
+    expect(css).toContain('*::-webkit-scrollbar');
+    expect(css).not.toContain('html {\n  overflow: hidden');
   });
 
   it('allows only one folder scan or paste operation at a time', async () => {
