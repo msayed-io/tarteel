@@ -195,9 +195,15 @@ function Wait-IslandElement($Record, [string]$Name, [int]$TimeoutSeconds = 8, [s
 
 function Wait-MainLibrary([int]$TimeoutSeconds = 10) {
   $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-  $condition = [System.Windows.Automation.PropertyCondition]::new(
-    [System.Windows.Automation.AutomationElement]::NameProperty,
-    'اختر مجلد الصوت لبدء مكتبتك'
+  $condition = [System.Windows.Automation.OrCondition]::new(
+    [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::NameProperty,
+      'اختر مجلد الصوت لبدء مكتبتك'
+    ),
+    [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::NameProperty,
+      'اختر مجلد التلاوات أو الصق ملفًا صوتيًا (Ctrl+V)'
+    )
   )
   do {
     $element = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(

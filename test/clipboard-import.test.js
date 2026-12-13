@@ -34,6 +34,9 @@ describe('clipboard audio import', () => {
     expect(app).toContain('[contenteditable="true"]');
     expect(app).toContain('pasteAudioHandlerRef.current();');
     expect(app).toContain("invoke('paste_audio_files_from_clipboard')");
+    const smoke = await read('scripts/windows-island-smoke.ps1');
+    expect(smoke).toContain('اختر مجلد الصوت لبدء مكتبتك');
+    expect(smoke).toContain('اختر مجلد التلاوات أو الصق ملفًا صوتيًا (Ctrl+V)');
   });
 
   it('allows only one folder scan or paste operation at a time', async () => {
