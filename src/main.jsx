@@ -12,6 +12,7 @@ import { buildSchedule, scheduleNeedsRebuild, alarmEvents, upcoming, current as 
 import { observeRims } from './lib/rim.ts';
 import { applyRimIntensity, readRimIntensity } from './lib/rim-preference.js';
 import { ProgressiveBlur } from './components/ProgressiveBlur.jsx';
+import { acquireLibraryOperation, activeTrackAfterRefresh, isClipboardPasteShortcut, releaseLibraryOperation, remapFavoritesByPath } from './lib/clipboard-import.js';
 import './styles.css';
 
 const DIG = '٠١٢٣٤٥٦٧٨٩';
@@ -80,6 +81,7 @@ const readPendingAdhan = () => {
 const icons = {
   search: <><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></>,
   folder: <><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/><path d="M12 11v5M9.5 13.5h5"/></>,
+  paste: <><rect x="6" y="5" width="12" height="16" rx="2"/><path d="M9 5.5V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1.5M9 11h6M9 15h6"/></>,
   sliders: <><path d="M4 8h8M18 8h2M4 16h2M12 16h8"/><circle cx="15" cy="8" r="2.5"/><circle cx="9" cy="16" r="2.5"/></>,
   heart: <path d="M12 20s-7.5-4.6-7.5-10a4.3 4.3 0 0 1 7.5-2.8A4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10Z"/>,
   volume: <><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4Z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></>
@@ -108,6 +110,7 @@ function App() {
   const initialConfig = readPrayerConfig();
   const [tracks, setTracks] = useState(() => readJson('tarteel.library', []));
   const [favorites, setFavorites] = useState(() => new Set(readJson('tarteel.favorites', [])));
+  const favoritesRef = useRef(favorites);
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [current, setCurrent] = useState(null);
@@ -118,6 +121,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [menuPath, setMenuPath] = useState(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [prayerConfig, setPrayerConfig] = useState(initialConfig);
   const [prayerSchedule, setPrayerSchedule] = useState(() => readStoredSchedule(initialConfig));
   const [prayerSettingsOpen, setPrayerSettingsOpen] = useState(() => !initialConfig.location);
@@ -132,6 +136,8 @@ function App() {
   const nativeEndedHandledRef = useRef(false);
   const nextRef = useRef(() => {});
   const tracksRef = useRef(tracks);
+  const pasteAudioHandlerRef = useRef(() => {});
+  const libraryOperationBusyRef = useRef(false);
   const visibleRef = useRef([]);
   const controlsRef = useRef({});
   const statePublisherRef = useRef(() => Promise.resolve());
@@ -147,6 +153,7 @@ function App() {
   const scheduleRequestRef = useRef(0);
   const restoreReadyRef = useRef(false);
   tracksRef.current = tracks;
+  favoritesRef.current = favorites;
   visibleRef.current = visibleRef.current;
   prayerConfigRef.current = prayerConfig;
   prayerScheduleRef.current = prayerSchedule;
@@ -546,6 +553,13 @@ function App() {
 
   useEffect(() => {
     const key = event => {
+      const target = event.target;
+      const editingText = target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [contenteditable="true"]'));
+      if (isClipboardPasteShortcut(event, Boolean(editingText))) {
+        event.preventDefault();
+        pasteAudioHandlerRef.current();
+        return;
+      }
       if (event.code === 'Space' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && document.activeElement === document.body) {
         event.preventDefault(); toggle();
       }
@@ -561,11 +575,13 @@ function App() {
   visibleRef.current = visible;
 
   const selectFolder = async () => {
+    if (!acquireLibraryOperation(libraryOperationBusyRef)) return;
+    setBusy(true);
     setError('');
-    const picked = await open({ directory: true, multiple: false, title: 'اختر مجلد التلاوات' });
-    if (!picked) return;
+    setNotice('');
     try {
-      setBusy(true);
+      const picked = await open({ directory: true, multiple: false, title: 'اختر مجلد التلاوات' });
+      if (!picked) return;
       if (nativeAudioActiveRef.current) {
         await invoke('spatial_audio_stop');
         nativeAudioActiveRef.current = false;
@@ -573,7 +589,11 @@ function App() {
       }
       await invoke('set_audio_root', { path: picked });
       const found = await invoke('scan_directory', { path: picked });
+      const nextFavorites = remapFavoritesByPath(tracksRef.current, favoritesRef.current, found);
+      tracksRef.current = found;
+      favoritesRef.current = nextFavorites;
       setTracks(found);
+      setFavorites(nextFavorites);
       localStorage.setItem('tarteel.folder', picked);
       const first = found.length ? 0 : null;
       setCurrent(first); currentRef.current = first;
@@ -581,8 +601,63 @@ function App() {
     } catch (cause) {
       console.error('Tarteel directory scan failed', { message: String(cause) });
       setError(`تعذّر فحص المجلد: ${String(cause)}`);
-    } finally { setBusy(false); }
+    } finally {
+      releaseLibraryOperation(libraryOperationBusyRef);
+      setBusy(false);
+    }
   };
+
+  const pasteAudioFiles = async () => {
+    if (!acquireLibraryOperation(libraryOperationBusyRef)) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const savedFolder = localStorage.getItem('tarteel.folder');
+      if (savedFolder) await invoke('set_audio_root', { path: savedFolder });
+      const result = await invoke('paste_audio_files_from_clipboard');
+      const nextTracks = result.tracks;
+      const nextFavorites = remapFavoritesByPath(tracksRef.current, favoritesRef.current, nextTracks);
+      const activeTrack = activeTrackAfterRefresh(tracksRef.current, currentRef.current, nextTracks);
+      tracksRef.current = nextTracks;
+      favoritesRef.current = nextFavorites;
+      setTracks(nextTracks);
+      setFavorites(nextFavorites);
+      localStorage.setItem('tarteel.folder', result.root);
+      setFilter('all');
+      setQuery('');
+      if (activeTrack.index !== null) {
+        setCurrent(activeTrack.index);
+        currentRef.current = activeTrack.index;
+      } else if (activeTrack.missing) {
+        if (nativeAudioActiveRef.current) {
+          await invoke('spatial_audio_stop').catch(cause => console.warn('Tarteel could not stop audio missing from the refreshed library', cause));
+        }
+        nativeAudioActiveRef.current = false;
+        setNativeAudioActive(false);
+        nativeEndedRef.current = false;
+        nativeEndedHandledRef.current = true;
+        setCurrent(null); currentRef.current = null;
+        setPlaying(false); playingRef.current = false;
+        setPos(0); setDuration(0);
+        clearPendingResume();
+        const savedPlayback = readJson('tarteel.player.last-playback', null);
+        if (activeTrack.path && savedPlayback?.path === activeTrack.path) localStorage.removeItem('tarteel.player.last-playback');
+      }
+      const messages = [];
+      if (result.importedCount > 0) messages.push(`نُسخت ${count(result.importedCount)} إلى المكتبة، وبقي الأصل في مكانه.`);
+      if (result.alreadyPresentCount > 0) messages.push(`الموجود مسبقًا في المكتبة: ${ar(result.alreadyPresentCount)}.`);
+      if (result.skippedCount > 0) messages.push(`تم تجاوز ${ar(result.skippedCount)} عنصر${result.firstError ? `: ${result.firstError}` : '.'}`);
+      setNotice(messages.join(' '));
+    } catch (cause) {
+      console.error('Tarteel clipboard audio import failed', cause);
+      setError(`تعذّر لصق الملف الصوتي: ${String(cause?.message || cause)}`);
+    } finally {
+      releaseLibraryOperation(libraryOperationBusyRef);
+      setBusy(false);
+    }
+  };
+  pasteAudioHandlerRef.current = pasteAudioFiles;
 
   const renameTrack = async track => {
     const entered = window.prompt('اكتب الاسم الجديد للملف الصوتي:', track.file_name);
@@ -935,12 +1010,13 @@ function App() {
     <header className="bar">
       <div className="brand glass rim"><div className="mark">ت</div><b>تَرتيل</b></div>
       <div className="tabs glass rim" role="group" aria-label="التصفية"><button className="rim" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>المكتبة</button><button className="rim" aria-pressed={filter === 'fav'} onClick={() => setFilter('fav')}>المفضلة</button></div>
-      <div className="tools"><label className="search glass rim"><Icon name="search"/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="ابحث عن سورة أو قارئ" aria-label="بحث"/></label><button className="circle glass btn rim" aria-label="اختيار مجلد الصوت" onClick={selectFolder}><Icon name="folder"/></button><button className="circle glass btn rim" aria-label="إعدادات الصلاة والموقع" onClick={() => setPrayerSettingsOpen(true)}><Icon name="sliders"/></button></div>
+      <div className="tools"><label className="search glass rim"><Icon name="search"/><input value={query} onChange={event => setQuery(event.target.value)} placeholder="ابحث عن سورة أو قارئ" aria-label="بحث"/></label><button className="circle glass btn rim" aria-label="لصق ملف صوتي من الحافظة" title="لصق ملف صوتي من الحافظة (Ctrl+V)" disabled={busy} onClick={pasteAudioFiles}><Icon name="paste"/></button><button className="circle glass btn rim" aria-label="اختيار مجلد الصوت" title="اختيار مجلد التلاوات" disabled={busy} onClick={selectFolder}><Icon name="folder"/></button><button className="circle glass btn rim" aria-label="إعدادات الصلاة والموقع" onClick={() => setPrayerSettingsOpen(true)}><Icon name="sliders"/></button></div>
     </header>
     <main>
       <h1>{filter === 'all' ? 'المكتبة' : 'المفضلة'}</h1><p className="sub">{count(visible.length)}</p>
       {error && <p className="error" role="alert">{error}</p>}
-      {!tracks.length ? <div className="empty">{busy ? 'جارٍ فحص مجلد الصوت…' : 'اختر مجلد الصوت لبدء مكتبتك'}</div> : visible.length ? <div className="list" role="list">{visible.map(track => {
+      {notice && <p className="notice" role="status">{notice}</p>}
+      {!tracks.length ? <div className="empty">{busy ? 'جارٍ تجهيز مكتبة الصوت…' : 'اختر مجلد التلاوات أو الصق ملفًا صوتيًا (Ctrl+V)'}</div> : visible.length ? <div className="list" role="list">{visible.map(track => {
         const index = tracks.indexOf(track), on = index === current;
         return <div className={`row${on ? ' on' : ''}`} role="listitem" key={track.path}><button className="hit" onClick={() => load(index, true)} aria-current={on ? 'true' : undefined}><span className="cover">{track.cover ? <img src={track.cover} alt=""/> : on && playing ? <span className="eq"><i/><i/><i/></span> : track.file_name.slice(0, 1)}</span><span className="meta"><b title={track.file_name}>{track.file_name}</b><span>{track.artist || 'ملف صوتي محلي'}</span></span><span className="dur">{Number(track.duration) > 0 ? fmt(track.duration) : '—'}</span></button><button className="fav rim" aria-pressed={favorites.has(index)} aria-label={`المفضلة: ${track.file_name}`} onClick={() => setFavorites(old => { const next = new Set(old); next.has(index) ? next.delete(index) : next.add(index); return next; })}><Icon name="heart" filled={favorites.has(index)}/></button><div className="row-menu-wrap"><button className="row-menu-trigger rim" aria-label={`خيارات ${track.file_name}`} aria-haspopup="menu" aria-expanded={menuPath === track.path} onClick={event => { event.stopPropagation(); setMenuPath(menuPath === track.path ? null : track.path); }}><span aria-hidden="true">···</span></button>{menuPath === track.path && <div className="row-menu glass" role="menu"><button role="menuitem" onClick={() => renameTrack(track)}>تغيير اسم الملف</button><button role="menuitem" className="destructive" onClick={() => deleteTrack(track)}>حذف الملف</button></div>}</div></div>;
       })}</div> : <p className="empty">{query.trim() ? 'لا توجد نتائج' : 'لم تُضف أي تلاوة إلى المفضلة بعد'}</p>}

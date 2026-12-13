@@ -15,6 +15,7 @@ use walkdir::WalkDir;
 
 mod alarm;
 mod task_scheduler;
+mod clipboard;
 use audio::AudioEngine;
 mod audio;
 mod spatial_audio;
@@ -27,6 +28,17 @@ mod tray;
 
 #[derive(Serialize, Clone)]
 pub struct Track { pub path: String, pub file_name: String, pub title: String, pub artist: String, pub duration: Option<f64>, pub cover: Option<String> }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipboardImportResult {
+  root: String,
+  tracks: Vec<Track>,
+  imported_count: usize,
+  already_present_count: usize,
+  skipped_count: usize,
+  first_error: Option<String>,
+}
 
 fn supported(p: &Path) -> bool { matches!(p.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).as_deref(), Some("mp3"|"m4a"|"mp4"|"flac"|"ogg"|"oga"|"opus"|"wav"|"webm")) }
 
@@ -773,6 +785,34 @@ fn set_audio_root(server: State<AudioLibrary>, path: String) -> Result<(), Strin
   Ok(())
 }
 
+#[tauri::command]
+async fn paste_audio_files_from_clipboard(app: tauri::AppHandle, server: State<'_, AudioLibrary>) -> Result<ClipboardImportResult, String> {
+  let library = server.inner().clone();
+  tauri::async_runtime::spawn_blocking(move || {
+    let paths = clipboard::read_clipboard_file_paths()?;
+    let saved_root = library.root.read().map_err(|_| "تعذر قراءة مجلد مكتبة الصوت".to_string())?.clone();
+    let root = if let Some(root) = saved_root {
+      if !root.is_dir() { return Err(format!("مجلد مكتبة الصوت المحفوظ لم يعد متاحًا: {}", root.display())); }
+      root.canonicalize().map_err(|error| format!("تعذر فتح مجلد مكتبة الصوت: {error}"))?
+    } else {
+      let managed = app.path().app_data_dir().map_err(|error| format!("تعذر تحديد مجلد بيانات تَرتيل: {error}"))?.join("audio-library");
+      fs::create_dir_all(&managed).map_err(|error| format!("تعذر إنشاء مكتبة الصوت المحلية: {error}"))?;
+      managed.canonicalize().map_err(|error| format!("تعذر فتح مكتبة الصوت المحلية: {error}"))?
+    };
+    let imported = clipboard::import_audio_paths(&paths, &root)?;
+    *library.root.write().map_err(|_| "تعذر تحديث مجلد الصوت".to_string())? = Some(root.clone());
+    let tracks = scan_audio_root(&root)?;
+    Ok(ClipboardImportResult {
+      root: root.to_string_lossy().into_owned(),
+      tracks,
+      imported_count: imported.imported_paths.len(),
+      already_present_count: imported.already_present,
+      skipped_count: imported.skipped,
+      first_error: imported.first_error,
+    })
+  }).await.map_err(|error| format!("تعذر إكمال استيراد الملفات الصوتية: {error}"))?
+}
+
 fn checked_spatial_audio_path(server: &AudioLibrary, path: &str) -> Result<PathBuf, String> {
   let candidate = PathBuf::from(path).canonicalize().map_err(|error| format!("تعذر فتح ملف التلاوة: {error}"))?;
   let allowed = server.root.read().map_err(|_| "تعذر قراءة مجلد مكتبة الصوت".to_string())?
@@ -890,6 +930,10 @@ fn scan_directory(server: State<AudioLibrary>, path: String) -> Result<Vec<Track
   let root = PathBuf::from(&path).canonicalize().map_err(|_| "المجلد غير موجود أو غير قابل للقراءة".to_string())?;
   let allowed = server.root.read().map_err(|_| "تعذر قراءة مجلد مكتبة الصوت".to_string())?.as_ref().is_some_and(|scope| root == *scope);
   if !allowed || !root.is_dir() { return Err("المجلد غير مطابق لجذر المكتبة المحدد".into()); }
+  scan_audio_root(&root)
+}
+
+fn scan_audio_root(root: &Path) -> Result<Vec<Track>, String> {
   let mut out = Vec::new();
   for e in WalkDir::new(root).follow_links(false).into_iter().filter_map(Result::ok) {
     let p = e.path(); if !e.file_type().is_file() || !supported(p) { continue; }
@@ -1195,7 +1239,7 @@ pub fn run() {
       }
     })
     .invoke_handler(tauri::generate_handler![
-      scan_directory, set_audio_root,
+      scan_directory, set_audio_root, paste_audio_files_from_clipboard,
       start_spatial_recitation, start_audio_playback, rename_audio_file, delete_audio_file,
       spatial_audio_state, spatial_audio_pause, spatial_audio_resume,
       spatial_audio_seek, spatial_audio_set_volume, spatial_audio_set_speed, spatial_audio_stop,
