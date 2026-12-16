@@ -209,12 +209,25 @@ describe('Tarteel production surface', () => {
     const island = await read('island.html');
     const main = await read('src/main.jsx');
     const rust = await read('src-tauri/src/lib.rs');
+    const audioHttp = await read('src-tauri/src/audio_http.rs');
+    const tauriConfig = await read('src-tauri/tauri.conf.json');
     for (const event of ['player-state', 'prayer-data', 'prayer-adhan', 'prayer-resumed', 'sleep-deadline']) expect(island).toContain(`listen('${event}'`);
     for (const action of ['toggle', 'previous', 'next', 'seek', 'seek-by', 'set-speed', 'set-sleep', 'set-prayer-preference', 'resume-after-adhan', 'dismiss-adhan']) expect(main).toContain(`payload.action === '${action}'`);
     expect(main).toContain("invoke('start_audio_playback'");
-    expect(main).not.toContain('new Audio()');
-    expect(main).not.toContain('audio.current.play');
+    expect(main).toContain("invoke('audio_url'");
+    expect(main).toContain("const SPATIAL_MODES = new Set(['spatial', 'mosque'])");
+    expect(main).toContain('if (SPATIAL_MODES.has(requestedMode))');
+    expect(main).toContain('audio.current.play()');
+    expect(main).toContain('media.play()');
+    expect(main).toContain('nativeAudioActiveRef.current ? pos : audio.current.currentTime');
     expect(rust).toContain('fn start_audio_playback');
+    expect(rust).toContain('fn audio_url');
+    expect(rust).toContain('mod audio_http;');
+    expect(audioHttp).toContain('fn start_audio_server');
+    expect(audioHttp).toContain('Accept-Ranges');
+    expect(audioHttp).toContain('206 Partial Content');
+    expect(audioHttp).toContain('Access-Control-Allow-Origin: *');
+    expect(tauriConfig).toContain("media-src 'self' http://127.0.0.1:*");
     expect(rust).toContain('spatial_audio_set_speed');
     expect(main).toContain("sleepMode: 'end'");
     /* المنظومة القديمة أُعيد بناؤها: الجدولة الآن تمرّ بـ set_alarm_schedule
@@ -225,7 +238,7 @@ describe('Tarteel production surface', () => {
     expect(rust).toContain('mod task_scheduler;');
     /* حماية من تكرار الدوال: خطأ سابق في هذه الجلسة حذف أوامر المشغّل الأساسية
        وكرّر أخرى. لكل دالة يجب أن يظهر تعريف واحد فقط. */
-    for (const fn of ['scan_directory', 'set_audio_root', 'start_audio_playback', 'rename_audio_file', 'delete_audio_file', 'resize_island',
+    for (const fn of ['scan_directory', 'set_audio_root', 'audio_url', 'start_audio_playback', 'rename_audio_file', 'delete_audio_file', 'resize_island',
       'island_bounds_from_monitor', 'apply_island_bounds', 'set_alarm_schedule',
       'set_sleep_deadline', 'sync_windows_tasks', 'deliver_alarm', 'now_ms']) {
       const declarations = rust.split(`fn ${fn}(`).length - 1;

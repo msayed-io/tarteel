@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,6 +16,8 @@ use walkdir::WalkDir;
 mod alarm;
 mod task_scheduler;
 mod clipboard;
+mod audio_http;
+use audio_http::{start_audio_server, AudioLibrary};
 use audio::AudioEngine;
 mod audio;
 mod spatial_audio;
@@ -41,9 +43,6 @@ struct ClipboardImportResult {
 }
 
 fn supported(p: &Path) -> bool { matches!(p.extension().and_then(|x| x.to_str()).map(|x| x.to_ascii_lowercase()).as_deref(), Some("mp3"|"m4a"|"mp4"|"flac"|"ogg"|"oga"|"opus"|"wav"|"webm")) }
-
-#[derive(Clone)]
-struct AudioLibrary { root: Arc<RwLock<Option<PathBuf>>> }
 
 /* ================================================================== *
  * منظومة التنبيهات — الأوامر وحلقة الإطلاق
@@ -786,6 +785,11 @@ fn set_audio_root(server: State<AudioLibrary>, path: String) -> Result<(), Strin
 }
 
 #[tauri::command]
+fn audio_url(server: State<AudioLibrary>, path: String) -> Result<String, String> {
+  server.audio_url(&path)
+}
+
+#[tauri::command]
 async fn paste_audio_files_from_clipboard(app: tauri::AppHandle, server: State<'_, AudioLibrary>) -> Result<ClipboardImportResult, String> {
   let library = server.inner().clone();
   tauri::async_runtime::spawn_blocking(move || {
@@ -974,6 +978,7 @@ fn apply_island_bounds_native(island: &tauri::WebviewWindow, left: i32, top: i32
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  let audio_library = start_audio_server().expect("error while starting local audio server");
   let args: Vec<String> = std::env::args().collect();
   let pending = PendingAlarms::default();
   if let Some(task_name) = scheduled_task_argument(&args) {
@@ -996,7 +1001,7 @@ pub fn run() {
         let _ = island.show();
       }
     }))
-    .manage(AudioLibrary { root: Arc::new(RwLock::new(None)) })
+    .manage(audio_library)
     .manage(audio::AudioEngine::new())
     .manage(SpatialAudioEngine::new())
     .plugin(tauri_plugin_dialog::init())
@@ -1239,7 +1244,7 @@ pub fn run() {
       }
     })
     .invoke_handler(tauri::generate_handler![
-      scan_directory, set_audio_root, paste_audio_files_from_clipboard,
+      scan_directory, set_audio_root, audio_url, paste_audio_files_from_clipboard,
       start_spatial_recitation, start_audio_playback, rename_audio_file, delete_audio_file,
       spatial_audio_state, spatial_audio_pause, spatial_audio_resume,
       spatial_audio_seek, spatial_audio_set_volume, spatial_audio_set_speed, spatial_audio_stop,

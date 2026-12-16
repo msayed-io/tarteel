@@ -13,6 +13,7 @@ import { observeRims } from './lib/rim.ts';
 import { applyRimIntensity, readRimIntensity } from './lib/rim-preference.js';
 import { ProgressiveBlur } from './components/ProgressiveBlur.jsx';
 import { acquireLibraryOperation, activeTrackAfterRefresh, isClipboardPasteShortcut, releaseLibraryOperation, remapFavoritesByPath } from './lib/clipboard-import.js';
+import { measureAudioLevels } from './engine/audio-levels.js';
 import './styles.css';
 import './search-bar.css';
 
@@ -48,6 +49,7 @@ const DEFAULT_PRAYER_CONFIG = {
   preAlarmMinutes: 0, adjust: {}, methodId: 'auto', school: 'auto',
 };
 const DEFAULT_AUDIO_PREFS = { speed: 1, sleepMode: 'off', sleepMinutes: 0, sleepDeadline: null, spatialMode: 'natural' };
+const SPATIAL_MODES = new Set(['spatial', 'mosque']);
 /* بصمة الجدول: الموقع والضبط الدقيق فقط. طريقة الحساب لم تعد اختيارًا
    للمستخدم — تُشتق من الدولة داخل المحرك، فلا معنى لتضمينها هنا. */
 const prayerSignature = config => {
@@ -133,9 +135,11 @@ function App() {
     return { ...DEFAULT_AUDIO_PREFS, ...saved, spatialMode: ['natural', 'spatial', 'mosque'].includes(saved.spatialMode) ? saved.spatialMode : 'natural' };
   });
   const [nativeAudioActive, setNativeAudioActive] = useState(false);
+  const audio = useRef(null);
   const nativeAudioActiveRef = useRef(false);
   const nativeEndedRef = useRef(false);
   const nativeEndedHandledRef = useRef(false);
+  const audioMeter = useRef({ context: null, source: null, stream: null, analyser: null, gate: null, samples: null, levels: Array(5).fill(0), raf: 0, lastSample: 0, sourceUrl: '', disabled: false });
   const nextRef = useRef(() => {});
   const tracksRef = useRef(tracks);
   const pasteAudioHandlerRef = useRef(() => {});
@@ -166,6 +170,12 @@ function App() {
   currentRef.current = current;
   playingRef.current = playing;
   adhanAlertRef.current = adhanAlert;
+  if (!audio.current) {
+    audio.current = new Audio();
+    audio.current.crossOrigin = 'anonymous';
+    audio.current.preload = 'metadata';
+    audio.current.playbackRate = Number(audioPrefs.speed) || 1;
+  }
 
   useEffect(() => { localStorage.setItem('tarteel.library', JSON.stringify(tracks)); }, [tracks]);
   useEffect(() => { localStorage.setItem('tarteel.favorites', JSON.stringify([...favorites])); }, [favorites]);
@@ -188,7 +198,8 @@ function App() {
     audioPrefsRef.current = next;
     setAudioPrefs(next);
     localStorage.setItem('tarteel.audio.settings', JSON.stringify(next));
-    if (Number.isFinite(Number(next.speed)) && currentRef.current !== null) {
+    if (audio.current && Number.isFinite(Number(next.speed))) audio.current.playbackRate = Number(next.speed);
+    if (nativeAudioActiveRef.current && Number.isFinite(Number(next.speed))) {
       invoke('spatial_audio_set_speed', { speed: Number(next.speed) }).catch(cause => console.warn('Tarteel native speed update failed', cause));
     }
     return next;
@@ -362,7 +373,109 @@ function App() {
     return result;
   };
 
-  useEffect(() => () => stopLocationWatch(), []);
+  useEffect(() => {
+    const a = audio.current;
+    const meter = audioMeter.current;
+    const publishLevels = (audioState, levels = Array(5).fill(0), rms = 0, peak = 0) => {
+      emit('audio-levels', { audioState, levels, rms, peak }).catch(cause => console.error('Tarteel audio-level event failed', cause));
+    };
+    const stopMeter = (audioState, publish = true) => {
+      if (meter.raf) cancelAnimationFrame(meter.raf);
+      meter.raf = 0; meter.lastSample = 0; meter.levels = Array(5).fill(0);
+      if (meter.context?.state === 'running' && audioState !== 'playing') meter.context.suspend().catch(() => {});
+      if (publish) publishLevels(audioState);
+    };
+    const resetMeter = () => {
+      if (meter.raf) cancelAnimationFrame(meter.raf);
+      meter.raf = 0;
+      try { meter.source?.disconnect(); meter.analyser?.disconnect(); meter.gate?.disconnect(); } catch {}
+      for (const track of meter.stream?.getTracks() || []) track.stop();
+      Object.assign(meter, { source: null, stream: null, analyser: null, gate: null, samples: null, levels: Array(5).fill(0), lastSample: 0, sourceUrl: '' });
+    };
+    const ensureMeter = () => {
+      if (meter.disabled) return null;
+      if (meter.analyser && meter.sourceUrl === a.currentSrc) return meter;
+      if (meter.analyser) resetMeter();
+      const Context = window.AudioContext || window.webkitAudioContext;
+      if (!Context || typeof a.captureStream !== 'function') { meter.disabled = true; return null; }
+      let context, source, analyser, gate, stream;
+      try {
+        context = meter.context || new Context({ latencyHint: 'interactive' });
+        stream = a.captureStream();
+        if (!stream?.getAudioTracks().length) throw new Error('No audio track in capture stream');
+        source = context.createMediaStreamSource(stream);
+        analyser = context.createAnalyser(); analyser.fftSize = 1024; analyser.smoothingTimeConstant = 0;
+        gate = context.createGain(); gate.gain.value = 0;
+        source.connect(analyser); analyser.connect(gate); gate.connect(context.destination);
+        Object.assign(meter, { context, source, stream, analyser, gate, samples: new Float32Array(analyser.fftSize), levels: Array(5).fill(0), sourceUrl: a.currentSrc });
+        return meter;
+      } catch (cause) {
+        try { source?.disconnect(); analyser?.disconnect(); gate?.disconnect(); } catch {}
+        for (const track of stream?.getTracks() || []) track.stop();
+        if (context && context !== meter.context) context.close().catch(() => {});
+        meter.disabled = true;
+        console.warn('Tarteel audio-level monitoring unavailable; playback continues unchanged.', cause);
+        return null;
+      }
+    };
+    const sample = now => {
+      meter.raf = 0;
+      if (a.paused || a.ended || !a.currentSrc) { stopMeter(a.ended ? 'ended' : currentRef.current === null ? 'no-track' : 'paused'); return; }
+      if (now - meter.lastSample >= 50) {
+        meter.lastSample = now;
+        try {
+          meter.analyser.getFloatTimeDomainData(meter.samples);
+          const signal = measureAudioLevels(meter.samples, meter.levels);
+          meter.levels = signal.levels; publishLevels('playing', signal.levels, signal.rms, signal.peak);
+        } catch (cause) { console.warn('Tarteel audio-level sampling stopped; playback continues.', cause); stopMeter('playing'); return; }
+      }
+      meter.raf = requestAnimationFrame(sample);
+    };
+    const startMeter = () => {
+      if (nativeAudioActiveRef.current || a.paused || a.ended || !a.currentSrc) return;
+      const state = ensureMeter();
+      if (!state) return;
+      state.context.resume().then(() => {
+        if (a.paused || a.ended || !a.currentSrc) { stopMeter(a.ended ? 'ended' : 'paused'); return; }
+        if (!state.raf) state.raf = requestAnimationFrame(sample);
+      }).catch(cause => console.warn('Tarteel audio meter resume failed; playback is unchanged.', cause));
+    };
+    const onTime = () => { if (!nativeAudioActiveRef.current) setPos(Number.isFinite(a.currentTime) ? a.currentTime : 0); };
+    const onMetadata = () => { if (!nativeAudioActiveRef.current) setDuration(Number.isFinite(a.duration) ? a.duration : 0); };
+    const onPlay = () => { if (!nativeAudioActiveRef.current) { setPlaying(true); playingRef.current = true; } };
+    const onPause = () => { stopMeter(currentRef.current === null ? 'no-track' : 'paused'); if (!nativeAudioActiveRef.current) { setPlaying(false); playingRef.current = false; } };
+    const onEnded = () => {
+      if (nativeAudioActiveRef.current) return;
+      stopMeter('ended');
+      if (audioPrefsRef.current.sleepMode === 'end') {
+        a.pause(); persistAudioPrefs({ sleepMode: 'off', sleepMinutes: 0, sleepDeadline: null }); setNativeSleepDeadline(null); statePublisherRef.current();
+      } else nextRef.current(1);
+    };
+    const onError = () => {
+      if (nativeAudioActiveRef.current) return;
+      console.error('Tarteel WebView audio error', { code: a.error?.code || 0, mediaError: a.error?.message || 'unknown' });
+      setPlaying(false); playingRef.current = false; stopMeter(currentRef.current === null ? 'no-track' : 'paused');
+      setError('تعذّر فك ترميز الملف الصوتي في Windows.');
+    };
+    a.addEventListener('timeupdate', onTime); a.addEventListener('loadedmetadata', onMetadata);
+    a.addEventListener('durationchange', onMetadata); a.addEventListener('emptied', resetMeter);
+    a.addEventListener('play', onPlay); a.addEventListener('playing', startMeter); a.addEventListener('pause', onPause);
+    a.addEventListener('ended', onEnded); a.addEventListener('error', onError);
+    a.muted = false; a.volume = volume / 100; a.playbackRate = Number(audioPrefsRef.current.speed) || 1;
+    return () => {
+      a.pause();
+      a.removeEventListener('timeupdate', onTime); a.removeEventListener('loadedmetadata', onMetadata);
+      a.removeEventListener('durationchange', onMetadata); a.removeEventListener('emptied', resetMeter);
+      a.removeEventListener('play', onPlay); a.removeEventListener('playing', startMeter); a.removeEventListener('pause', onPause);
+      a.removeEventListener('ended', onEnded); a.removeEventListener('error', onError);
+      stopMeter('no-track', false);
+      try { meter.source?.disconnect(); meter.analyser?.disconnect(); meter.gate?.disconnect(); } catch {}
+      for (const track of meter.stream?.getTracks() || []) track.stop();
+      meter.context?.close().catch(() => {});
+      Object.assign(meter, { context: null, source: null, stream: null, analyser: null, gate: null, samples: null, levels: Array(5).fill(0), lastSample: 0, sourceUrl: '', disabled: false });
+      stopLocationWatch();
+    };
+  }, []);
 
   useEffect(() => {
     const savedFolder = localStorage.getItem('tarteel.folder');
@@ -391,18 +504,33 @@ function App() {
     scopeReady.then(async () => {
       const track = tracksRef.current[index], pending = pendingResumeRef.current;
       const position = pending?.trackPath === track.path ? Number(pending.position) : Number(saved.position);
-      const status = await invoke('start_audio_playback', {
-        path: track.path, mode: audioPrefsRef.current.spatialMode, position: Math.max(0, Number(position) || 0),
-        volume, speed: Number(audioPrefsRef.current.speed) || 1, autoplay: false,
-      });
-      nativeAudioActiveRef.current = true;
-      setNativeAudioActive(true);
-      nativeEndedRef.current = false;
-      nativeEndedHandledRef.current = false;
-      setCurrent(index); currentRef.current = index;
-      setDuration(Number(status.duration) || Number(track.duration) || 0);
-      setPos(Number(status.position) || 0);
-      setPlaying(Boolean(status.playing)); playingRef.current = Boolean(status.playing);
+      if (SPATIAL_MODES.has(audioPrefsRef.current.spatialMode)) {
+        const status = await invoke('start_audio_playback', {
+          path: track.path, mode: audioPrefsRef.current.spatialMode, position: Math.max(0, Number(position) || 0),
+          volume, speed: Number(audioPrefsRef.current.speed) || 1, autoplay: false,
+        });
+        nativeAudioActiveRef.current = true; setNativeAudioActive(true);
+        nativeEndedRef.current = Boolean(status.ended); nativeEndedHandledRef.current = false;
+        setCurrent(index); currentRef.current = index;
+        setDuration(Number(status.duration) || Number(track.duration) || 0); setPos(Number(status.position) || 0);
+        setPlaying(Boolean(status.playing)); playingRef.current = Boolean(status.playing);
+      } else {
+        nativeAudioActiveRef.current = false; setNativeAudioActive(false);
+        const media = audio.current;
+        media.src = await invoke('audio_url', { path: track.path });
+        media.volume = volume / 100; media.playbackRate = Number(audioPrefsRef.current.speed) || 1; media.load();
+        if (media.readyState < 1) await new Promise((resolve, reject) => {
+          const cleanup = () => { media.removeEventListener('loadedmetadata', ready); media.removeEventListener('error', failed); clearTimeout(timeout); };
+          const ready = () => { cleanup(); resolve(); };
+          const failed = () => { cleanup(); reject(new Error(media.error?.message || 'تعذر تحميل بيانات التلاوة')); };
+          const timeout = setTimeout(() => { cleanup(); reject(new Error('انتهت مهلة استعادة بيانات التلاوة')); }, 12000);
+          media.addEventListener('loadedmetadata', ready, { once: true }); media.addEventListener('error', failed, { once: true });
+        });
+        if (Number.isFinite(media.duration) && Number.isFinite(Number(position))) media.currentTime = Math.max(0, Math.min(Number(position), media.duration));
+        setCurrent(index); currentRef.current = index;
+        setDuration(Number.isFinite(media.duration) ? media.duration : Number(track.duration) || 0); setPos(Number(media.currentTime) || 0);
+        setPlaying(false); playingRef.current = false;
+      }
       if (pending?.trackPath && pending.trackPath !== track.path) clearPendingResume();
       restoreReadyRef.current = true;
       if (adhanAlertRef.current) emit('prayer-alarm-restore', adhanAlertRef.current).catch(() => {});
@@ -607,6 +735,7 @@ function App() {
         nativeAudioActiveRef.current = false;
         setNativeAudioActive(false);
       }
+      audio.current.pause(); audio.current.removeAttribute('src'); audio.current.load();
       await invoke('set_audio_root', { path: picked });
       const found = await invoke('scan_directory', { path: picked });
       const nextFavorites = remapFavoritesByPath(tracksRef.current, favoritesRef.current, found);
@@ -655,6 +784,7 @@ function App() {
         }
         nativeAudioActiveRef.current = false;
         setNativeAudioActive(false);
+        audio.current.pause(); audio.current.removeAttribute('src'); audio.current.load();
         nativeEndedRef.current = false;
         nativeEndedHandledRef.current = true;
         setCurrent(null); currentRef.current = null;
@@ -689,7 +819,8 @@ function App() {
     const wasPlaying = playingRef.current;
     try {
       if (wasCurrent) {
-        await invoke('spatial_audio_stop');
+        if (nativeAudioActiveRef.current) await invoke('spatial_audio_stop');
+        else { audio.current.pause(); audio.current.removeAttribute('src'); audio.current.load(); }
         nativeAudioActiveRef.current = false; setNativeAudioActive(false);
       }
       const newPath = await invoke('rename_audio_file', { path: oldPath, newName: entered.trim() });
@@ -720,7 +851,11 @@ function App() {
     try {
       const index = tracksRef.current.findIndex(item => item.path === track.path);
       const wasCurrent = currentRef.current === index;
-      if (wasCurrent) { await invoke('spatial_audio_stop'); nativeAudioActiveRef.current = false; setNativeAudioActive(false); }
+      if (wasCurrent) {
+        if (nativeAudioActiveRef.current) await invoke('spatial_audio_stop');
+        else { audio.current.pause(); audio.current.removeAttribute('src'); audio.current.load(); }
+        nativeAudioActiveRef.current = false; setNativeAudioActive(false);
+      }
       await invoke('delete_audio_file', { path: track.path });
       const nextTracks = await invoke('scan_directory', { path: localStorage.getItem('tarteel.folder') });
       const oldFavorites = favorites;
@@ -747,25 +882,56 @@ function App() {
   const load = async (index, autoplay = true, startPosition = 0) => {
     const track = tracksRef.current[index];
     if (!track) return;
+    const media = audio.current;
     try {
       setError('');
       if (adhanAlertRef.current) disableAdhanResume(); else clearPendingResume();
-      const status = await invoke('start_audio_playback', {
-        path: track.path, mode: audioPrefsRef.current.spatialMode || 'natural', position: Math.max(0, Number(startPosition) || 0),
-        volume, speed: Number(audioPrefsRef.current.speed) || 1, autoplay,
-      });
-      nativeAudioActiveRef.current = true;
-      setNativeAudioActive(true);
-      nativeEndedRef.current = Boolean(status.ended);
-      nativeEndedHandledRef.current = false;
-      setCurrent(index); currentRef.current = index;
-      setPos(Number(status.position) || 0);
-      setDuration(Number(status.duration) || Number(track.duration) || 0);
-      setPlaying(Boolean(status.playing)); playingRef.current = Boolean(status.playing);
+      const requestedMode = audioPrefsRef.current.spatialMode || 'natural';
+      if (SPATIAL_MODES.has(requestedMode)) {
+        try {
+          const status = await invoke('start_audio_playback', {
+            path: track.path, mode: requestedMode, position: Math.max(0, Number(startPosition) || 0),
+            volume, speed: Number(audioPrefsRef.current.speed) || 1, autoplay,
+          });
+          nativeAudioActiveRef.current = true; setNativeAudioActive(true);
+          nativeEndedRef.current = Boolean(status.ended); nativeEndedHandledRef.current = false;
+          media.pause();
+          setCurrent(index); currentRef.current = index; setPos(Number(status.position) || 0);
+          setDuration(Number(status.duration) || Number(track.duration) || 0);
+          setPlaying(Boolean(status.playing)); playingRef.current = Boolean(status.playing);
+          return;
+        } catch (cause) {
+          console.warn('Tarteel spatial audio unavailable; falling back to WebView audio.', cause);
+          await invoke('spatial_audio_stop').catch(() => {});
+          nativeAudioActiveRef.current = false; setNativeAudioActive(false); nativeEndedRef.current = false;
+          persistAudioPrefs({ spatialMode: 'natural' });
+          setError(`تعذّر تشغيل المؤثرات المكانية؛ استُخدم الصوت الطبيعي بدلًا منها. ${String(cause?.message || cause)}`);
+        }
+      }
+      if (nativeAudioActiveRef.current) await invoke('spatial_audio_stop').catch(() => {});
+      nativeAudioActiveRef.current = false; setNativeAudioActive(false);
+      nativeEndedRef.current = false; nativeEndedHandledRef.current = false;
+      media.pause();
+      media.src = await invoke('audio_url', { path: track.path });
+      media.volume = volume / 100; media.playbackRate = Number(audioPrefsRef.current.speed) || 1; media.load();
+      setCurrent(index); currentRef.current = index; setPos(0); setDuration(0);
+      if (Number(startPosition) > 0) {
+        if (media.readyState < 1) await new Promise((resolve, reject) => {
+          const cleanup = () => { media.removeEventListener('loadedmetadata', ready); media.removeEventListener('error', failed); clearTimeout(timeout); };
+          const ready = () => { cleanup(); resolve(); };
+          const failed = () => { cleanup(); reject(new Error(media.error?.message || 'تعذر تحميل بيانات التلاوة')); };
+          const timeout = setTimeout(() => { cleanup(); reject(new Error('انتهت مهلة استعادة موضع التلاوة')); }, 12000);
+          media.addEventListener('loadedmetadata', ready, { once: true }); media.addEventListener('error', failed, { once: true });
+        });
+        if (Number.isFinite(media.duration)) media.currentTime = Math.max(0, Math.min(Number(startPosition), media.duration));
+      }
+      setDuration(Number.isFinite(media.duration) ? media.duration : Number(track.duration) || 0);
+      setPos(Number(media.currentTime) || 0);
+      if (autoplay) await media.play();
     } catch (cause) {
-      console.error('Tarteel Rust audio load failed', { message: String(cause) });
+      console.error('Tarteel audio load failed', { message: String(cause) });
       setPlaying(false); playingRef.current = false;
-      setError(`تعذّر على محرك Rust تشغيل «${track.file_name}». تأكد أن الملف سليم ومدعوم: ${String(cause?.message || cause)}`);
+      setError(`تعذّر تشغيل «${track.file_name}». تأكد أن الملف سليم ومدعوم: ${String(cause?.message || cause)}`);
     }
   };
 
@@ -773,8 +939,8 @@ function App() {
     if (!['natural', 'spatial', 'mosque'].includes(mode)) return;
     if (mode === audioPrefsRef.current.spatialMode) return;
     const index = currentRef.current;
-    const position = Math.max(0, Number(pos) || 0);
-    const wasPlaying = playingRef.current;
+    const position = Math.max(0, Number(nativeAudioActiveRef.current ? pos : audio.current.currentTime) || 0);
+    const wasPlaying = nativeAudioActiveRef.current ? playingRef.current : !audio.current.paused;
     persistAudioPrefs({ spatialMode: mode });
     nativeEndedHandledRef.current = false;
     if (index !== null) await load(index, wasPlaying, position);
@@ -783,7 +949,7 @@ function App() {
   const step = direction => {
     const shown = visibleRef.current;
     if (!shown.length) return;
-    const activePosition = pos;
+    const activePosition = nativeAudioActiveRef.current ? pos : audio.current.currentTime;
     if (direction < 0 && activePosition > 3) { seekTo(0); return; }
     const ids = shown.map(track => tracksRef.current.indexOf(track));
     const at = currentRef.current === null ? -1 : ids.indexOf(currentRef.current);
@@ -796,25 +962,35 @@ function App() {
     if (adhanAlertRef.current) disableAdhanResume();
     if (currentRef.current === null) { if (tracksRef.current.length) await load(0, true); return; }
     try {
-      if (nativeEndedRef.current || (duration > 0 && pos >= duration - 0.25)) await load(currentRef.current, true, 0);
-      else if (playingRef.current) { await invoke('spatial_audio_pause'); setPlaying(false); playingRef.current = false; }
-      else { await invoke('spatial_audio_resume'); setPlaying(true); playingRef.current = true; }
+      if (nativeAudioActiveRef.current) {
+        if (nativeEndedRef.current || (duration > 0 && pos >= duration - 0.25)) await load(currentRef.current, true, 0);
+        else if (playingRef.current) { await invoke('spatial_audio_pause'); setPlaying(false); playingRef.current = false; }
+        else { await invoke('spatial_audio_resume'); setPlaying(true); playingRef.current = true; }
+      } else if (audio.current.ended || (duration > 0 && audio.current.currentTime >= duration - 0.25)) {
+        audio.current.currentTime = 0; await audio.current.play();
+      } else if (audio.current.paused) await audio.current.play(); else audio.current.pause();
     } catch (cause) {
-      console.error('Tarteel Rust audio toggle failed', cause);
-      setError(`تعذّر التحكم في تشغيل الملف عبر Rust: ${String(cause?.message || cause)}`);
+      console.error('Tarteel audio toggle failed', cause);
+      setError(`تعذّر التحكم في تشغيل الملف: ${String(cause?.message || cause)}`);
     }
   };
 
   const seekTo = value => {
-    if (!Number.isFinite(value) || !Number.isFinite(duration) || duration <= 0) return;
-    const position = Math.max(0, Math.min(value, duration));
-    nativeEndedRef.current = false; nativeEndedHandledRef.current = false; setPos(position);
-    invoke('spatial_audio_seek', { position }).catch(cause => {
-      console.error('Tarteel Rust seek failed', cause);
-      setError(`تعذّر البحث في التلاوة: ${String(cause?.message || cause)}`);
-    });
+    if (!Number.isFinite(value)) return;
+    if (nativeAudioActiveRef.current) {
+      if (!Number.isFinite(duration) || duration <= 0) return;
+      const position = Math.max(0, Math.min(value, duration));
+      nativeEndedRef.current = false; nativeEndedHandledRef.current = false; setPos(position);
+      invoke('spatial_audio_seek', { position }).catch(cause => {
+        console.error('Tarteel native seek failed', cause);
+        setError(`تعذّر البحث في التلاوة: ${String(cause?.message || cause)}`);
+      });
+    } else {
+      if (!Number.isFinite(audio.current.duration)) return;
+      audio.current.currentTime = Math.max(0, Math.min(value, audio.current.duration)); setPos(audio.current.currentTime);
+    }
   };
-  const seekBy = seconds => seekTo((Number(pos) || 0) + seconds);
+  const seekBy = seconds => seekTo((Number(nativeAudioActiveRef.current ? pos : audio.current.currentTime) || 0) + seconds);
   const seek = event => seekTo(Number(event.target.value));
 
   const resumeAfterAdhan = async () => {
@@ -830,7 +1006,7 @@ function App() {
       if (nativeAudioActiveRef.current) {
         await invoke('spatial_audio_resume');
         setPlaying(true); playingRef.current = true;
-      }
+      } else await audio.current.play();
       clearPendingResume();
       adhanAlertRef.current = null; setAdhanAlert(null);
       localStorage.removeItem('tarteel.adhan.alert');
@@ -864,7 +1040,7 @@ function App() {
       emit('adhan-playback-state', { playing: false }).catch(() => {});
     }
     const wasPlaying = playingRef.current;
-    const playbackPosition = Number(pos) || 0;
+    const playbackPosition = Number(nativeAudioActiveRef.current ? pos : audio.current.currentTime) || 0;
     const shouldPause = wasPlaying && Boolean(prayerConfigRef.current.pauseAtAdhan);
     const record = {
       id: payload.id, key: payload.key || '', name: payload.name, at: payload.at,
@@ -878,7 +1054,7 @@ function App() {
       if (nativeAudioActiveRef.current) {
         invoke('spatial_audio_pause').catch(cause => console.warn('Tarteel could not pause native recitation for adhan', cause));
         setPlaying(false); playingRef.current = false;
-      }
+      } else { audio.current.pause(); setPlaying(false); playingRef.current = false; }
     } else clearPendingResume();
     adhanAlertRef.current = record; setAdhanAlert(record);
     localStorage.setItem('tarteel.adhan.alert', JSON.stringify(record));
@@ -928,11 +1104,14 @@ function App() {
     if (!active?.path) return;
     localStorage.setItem('tarteel.player.last-playback', JSON.stringify({ path: active.path, position: Number(pos) || 0, wasPlaying: Boolean(playing), savedAt: Date.now() }));
   }, [active?.path, pos, playing]);
-  const publishPlayerState = () => emit('player-state', {
-    state: active ? 'compact' : 'idle', audioState: !active ? 'no-track' : nativeEndedRef.current ? 'ended' : playing ? 'playing' : 'paused', playing, fileName: active?.title || active?.file_name || '', artist: active?.artist || '',
+  const publishPlayerState = () => {
+    const ended = nativeAudioActiveRef.current ? nativeEndedRef.current : Boolean(audio.current?.ended);
+    return emit('player-state', {
+    state: active ? 'compact' : 'idle', audioState: !active ? 'no-track' : ended ? 'ended' : playing ? 'playing' : 'paused', playing, fileName: active?.title || active?.file_name || '', artist: active?.artist || '',
     cover: active?.cover || null, duration: Number.isFinite(duration) ? duration : 0, position: Number.isFinite(pos) ? pos : 0,
     speed: audioPrefsRef.current.speed, sleepMode: audioPrefsRef.current.sleepMode, sleepMinutes: audioPrefsRef.current.sleepMinutes,
-  }).catch(cause => console.error('Tarteel island player state event failed', cause));
+    }).catch(cause => console.error('Tarteel island player state event failed', cause));
+  };
   statePublisherRef.current = publishPlayerState;
 
   const publishPrayerState = () => emit('prayer-data', {
@@ -996,8 +1175,8 @@ function App() {
       listen('sleep-deadline', () => {
         if (nativeAudioActiveRef.current) {
           invoke('spatial_audio_pause').catch(cause => console.warn('Tarteel sleep timer could not pause native audio', cause));
-          setPlaying(false); playingRef.current = false;
-        }
+        } else audio.current.pause();
+        setPlaying(false); playingRef.current = false;
         disableAdhanResume();
         persistAudioPrefs({ sleepMode: 'off', sleepMinutes: 0, sleepDeadline: null });
         setError('انتهى مؤقت النوم وأُوقفت التلاوة.');
@@ -1018,7 +1197,8 @@ function App() {
   const changeVolume = event => {
     const value = Number(event.target.value);
     setVolume(value);
-    if (currentRef.current !== null) invoke('spatial_audio_set_volume', { volume: value }).catch(cause => console.warn('Tarteel Rust volume update failed', cause));
+    audio.current.volume = value / 100;
+    if (nativeAudioActiveRef.current) invoke('spatial_audio_set_volume', { volume: value }).catch(cause => console.warn('Tarteel native volume update failed', cause));
   };
 
   if (prayerSettingsOpen) {

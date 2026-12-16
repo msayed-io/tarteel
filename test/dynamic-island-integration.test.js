@@ -41,16 +41,19 @@ describe('selective Dynamic Island update', () => {
     expect(main).toContain('await appWindow.setFocus()');
   });
 
-  it('uses Rust playback state for audio bars and does not create a WebAudio/HTMLAudio route', async () => {
+  it('uses WebView audio levels for natural playback and Rust levels for spatial playback', async () => {
     const island = await read('island.html');
     const main = await read('src/main.jsx');
     expect(main).toContain("emit('audio-levels', {");
     expect(main).toContain('Number(status.rms)');
     expect(main).toContain('Number(status.peak)');
     expect(main).toContain("invoke('start_audio_playback'");
-    expect(main).not.toContain('new Audio()');
-    expect(main).not.toContain('captureStream');
-    expect(main).not.toContain('createMediaStreamSource');
+    expect(main).toContain('audio.current = new Audio()');
+    expect(main).toContain('captureStream()');
+    expect(main).toContain('createMediaStreamSource(stream)');
+    expect(main).toContain('gate.gain.value = 0');
+    expect(main).toContain('measureAudioLevels(meter.samples, meter.levels)');
+    expect(main).toContain("const SPATIAL_MODES = new Set(['spatial', 'mosque'])");
     expect(island).toContain("listen('audio-levels'");
     expect(island).toContain('transform:scaleY(var(--level,.07))');
     expect(island).toContain("window.matchMedia('(prefers-reduced-motion: reduce)')");
